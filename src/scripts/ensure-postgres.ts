@@ -1,10 +1,12 @@
 import EmbeddedPostgres from 'embedded-postgres';
+import fs from 'fs';
 import net from 'net';
 import path from 'path';
 import { Client } from 'pg';
 import { env } from '../config/env';
 
-const PG_DATA_DIR = path.resolve(__dirname, '../../.pgdata');
+const PG_DATA_DIR =
+  process.env.PG_DATA_DIR || path.resolve(__dirname, '../../.pgdata');
 
 function isPortListening(port: number, host = '127.0.0.1'): Promise<boolean> {
   return new Promise((resolve) => {
@@ -66,8 +68,10 @@ export async function ensureLocalPostgres(): Promise<void> {
   }
 
   console.log(
-    `[Postgres] Starting native local PostgreSQL cluster on port ${env.PG_PORT}...`
+    `[Postgres] Starting native local PostgreSQL cluster on port ${env.PG_PORT} (${PG_DATA_DIR})...`
   );
+  fs.mkdirSync(path.dirname(PG_DATA_DIR), { recursive: true });
+
   pgInstance = new EmbeddedPostgres({
     databaseDir: PG_DATA_DIR,
     user: env.PG_USER,
@@ -94,6 +98,19 @@ export async function ensureLocalPostgres(): Promise<void> {
   console.log(
     `[Postgres] Native PostgreSQL server ready at postgresql://${env.PG_USER}:***@localhost:${env.PG_PORT}/${env.PG_DB}`
   );
+}
+
+export async function stopLocalPostgres(): Promise<void> {
+  if (!pgInstance) return;
+  const instance = pgInstance;
+  pgInstance = null;
+  try {
+    console.log('[Postgres] Stopping embedded PostgreSQL cluster...');
+    await instance.stop();
+    console.log('[Postgres] Embedded PostgreSQL stopped cleanly.');
+  } catch (err: any) {
+    console.error('[Postgres] Error while stopping embedded PostgreSQL:', err?.message || err);
+  }
 }
 
 if (require.main === module) {

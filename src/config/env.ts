@@ -1,7 +1,15 @@
 import dotenv from 'dotenv';
+import fs from 'fs';
 import path from 'path';
 
-dotenv.config({ path: path.resolve(__dirname, '../../.env') });
+const customEnvPath = process.env.UMP_ENV_FILE;
+if (customEnvPath && fs.existsSync(customEnvPath)) {
+  dotenv.config({ path: customEnvPath });
+}
+const defaultEnvPath = path.resolve(__dirname, '../../.env');
+if (fs.existsSync(defaultEnvPath)) {
+  dotenv.config({ path: defaultEnvPath });
+}
 
 export const env = {
   PORT: parseInt(process.env.PORT || '4000', 10),

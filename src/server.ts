@@ -1,11 +1,57 @@
+import { execFileSync } from 'child_process';
+import fs from 'fs';
+import path from 'path';
+import type { Server } from 'http';
 import { app } from './app';
 import { env } from './config/env';
-import { ensureLocalPostgres } from './scripts/ensure-postgres';
+import { prisma } from './config/prisma';
+import {
+  ensureLocalPostgres,
+  stopLocalPostgres,
+} from './scripts/ensure-postgres';
+import { seedDatabase } from '../prisma/seed';
+
+async function ensureSchemaAndSeedIfEmpty(): Promise<void> {
+  const rows = await prisma.$queryRaw<Array<{ tbl: string | null }>>`
+    SELECT to_regclass('public."PatientUser"')::text AS tbl
+  `;
+  if (rows?.[0]?.tbl) {
+    return;
+  }
+
+  console.log(
+    '[Bootstrap] Empty database detected — pushing Prisma schema and seeding initial data...'
+  );
+  const backendRoot = path.resolve(__dirname, '..');
+  const prismaCli = path.join(
+    backendRoot,
+    'node_modules',
+    'prisma',
+    'build',
+    'index.js'
+  );
+  if (!fs.existsSync(prismaCli)) {
+    throw new Error(`Prisma CLI not found at ${prismaCli}`);
+  }
+
+  execFileSync(process.execPath, [prismaCli, 'db', 'push', '--skip-generate'], {
+    cwd: backendRoot,
+    env: {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: '1',
+    },
+    stdio: 'inherit',
+  });
+
+  await seedDatabase();
+  console.log('[Bootstrap] Initial database schema & seed complete.');
+}
 
 async function bootstrap() {
   await ensureLocalPostgres();
+  await ensureSchemaAndSeedIfEmpty();
 
-  app.listen(env.PORT, '0.0.0.0', () => {
+  const server: Server = app.listen(env.PORT, '0.0.0.0', () => {
     console.log(
       `\n==================================================================`
     );
@@ -19,9 +65,31 @@ async function bootstrap() {
       `==================================================================\n`
     );
   });
+
+  let shuttingDown = false;
+  const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`\n[Server] Received ${signal}. Shutting down gracefully...`);
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      setTimeout(resolve, 2000);
+    });
+    await prisma.$disconnect().catch(() => {});
+    await stopLocalPostgres();
+    process.exit(0);
+  };
+
+  process.on('SIGTERM', () => {
+    void shutdown('SIGTERM');
+  });
+  process.on('SIGINT', () => {
+    void shutdown('SIGINT');
+  });
 }
 
-bootstrap().catch((err) => {
+bootstrap().catch(async (err) => {
   console.error('Failed to bootstrap backend server:', err);
+  await stopLocalPostgres().catch(() => {});
   process.exit(1);
 });
