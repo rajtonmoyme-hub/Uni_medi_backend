@@ -1,5 +1,4 @@
 import { Router, Request, Response } from 'express';
-import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import QRCode from 'qrcode';
 import { prisma } from '../../config/prisma';
@@ -1378,7 +1377,10 @@ patientRouter.patch(
       const updateData: any = {};
 
       if (name !== undefined) updateData.name = String(name).trim();
-      if (phone !== undefined) updateData.phone = String(phone).trim();
+      if (phone !== undefined) {
+        const cleanPhone = String(phone).trim();
+        updateData.phone = cleanPhone || null;
+      }
       if (profileAvatar !== undefined) updateData.profileAvatar = profileAvatar;
       if (nationalId !== undefined && String(nationalId).trim()) {
         updateData.nationalId = String(nationalId).trim();
@@ -1400,11 +1402,12 @@ patientRouter.patch(
       if (emergencyContact !== undefined)
         updateData.emergencyContact = emergencyContact;
 
-      if (newPassword && String(newPassword).trim().length >= 6) {
-        updateData.passwordHash = await bcrypt.hash(
-          String(newPassword).trim(),
-          10
-        );
+      if (newPassword !== undefined && String(newPassword).trim()) {
+        res.status(400).json({
+          error:
+            'To change your password, please use the Change Password section (POST /api/auth/change-password) which verifies your current password.',
+        });
+        return;
       }
 
       const updated = await prisma.patientUser.update({
@@ -1419,6 +1422,12 @@ patientRouter.patch(
         patient: safePatient,
       });
     } catch (err: any) {
+      if (err?.code === 'P2002') {
+        res.status(409).json({
+          error: 'That phone number or email is already in use by another account.',
+        });
+        return;
+      }
       res.status(500).json({
         error: 'Failed to update patient profile',
         details: err?.message,
@@ -1531,6 +1540,20 @@ patientRouter.post(
 
       if (targetUser.id === selfId) {
         res.status(400).json({ error: 'Cannot link your own account.' });
+        return;
+      }
+
+      if (targetUser.status !== 'ACTIVE') {
+        res.status(400).json({
+          error: `Account (${targetUser.uniqueId}) is currently disabled and cannot be linked.`,
+        });
+        return;
+      }
+
+      if (direction === 'AS_DEPENDENT' && targetUser.accountType === 'CHILD') {
+        res.status(400).json({
+          error: `A Child account (${targetUser.uniqueId}) cannot be assigned as a Family Maintainer.`,
+        });
         return;
       }
 

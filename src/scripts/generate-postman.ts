@@ -210,6 +210,49 @@ export function generatePostmanFiles() {
               'Registers a new Patient account, generates unique_id, and sends the 6-digit OTP via Resend SMTP only (never returned in the response payload).',
           }),
           buildItem({
+            name: 'Validate Family Maintainer (Before Child/Senior Registration)',
+            method: 'POST',
+            pathSegments: ['api', 'auth', 'patient', 'validate-maintainer'],
+            tokenVar: '',
+            body: {
+              identifier: 'PAT-2026-100001',
+            },
+            testScript: [
+              'const json = pm.response.json();',
+              'pm.test("Maintainer validation succeeds", () => pm.expect(pm.response.code).to.eql(200));',
+              'pm.test("Returns valid maintainer summary", () => {',
+              '    pm.expect(json.valid).to.eql(true);',
+              '    pm.expect(json.maintainer.uniqueId).to.be.a("string");',
+              '});',
+            ],
+            description:
+              'Verifies that a proposed Family Maintainer exists in the Patient Registry, is active, OTP-verified, adult (non-CHILD), and has an email for OTP delivery.',
+          }),
+          buildItem({
+            name: 'Register Child Patient (No Email/Phone Required — Maintainer OTP)',
+            method: 'POST',
+            pathSegments: ['api', 'auth', 'patient', 'register'],
+            tokenVar: '',
+            body: {
+              name: 'Ayan Child Demo',
+              password: 'Demo@2026',
+              accountType: 'CHILD',
+              maintainerIdentifier: 'PAT-2026-100001',
+              relationshipLabel: 'Son',
+            },
+            testScript: [
+              'const json = pm.response.json();',
+              'pm.test("Child registration succeeds without email/phone", () => pm.expect(pm.response.code).to.eql(201));',
+              'pm.test("OTP routed to maintainer email without leaking code", () => {',
+              '    pm.expect(json.sentToMaintainerEmail).to.eql(true);',
+              '    pm.expect(json.demoOtpHint).to.be.undefined;',
+              '    pm.expect(json.otpCode).to.be.undefined;',
+              '});',
+            ],
+            description:
+              'Registers a CHILD patient without requiring their own email or phone number. Validates the Maintainer against the Patient Registry first and sends the 6-digit OTP to the Maintainer email.',
+          }),
+          buildItem({
             name: 'Resend Patient OTP (SMTP Only)',
             method: 'POST',
             pathSegments: ['api', 'auth', 'patient', 'resend-otp'],
@@ -237,6 +280,54 @@ export function generatePostmanFiles() {
               otpCode: '{{lastOtpCode}}',
             },
             description: 'Verifies the 6-digit OTP and activates the Patient account.',
+          }),
+          buildItem({
+            name: 'Forgot Password (Send 6-Digit Email Reset Code)',
+            method: 'POST',
+            pathSegments: ['api', 'auth', 'forgot-password'],
+            tokenVar: '',
+            body: {
+              identifier: 'patient@demo.bd',
+            },
+            testScript: [
+              'const json = pm.response.json();',
+              'pm.test("Forgot password returns 200", () => pm.expect(pm.response.code).to.eql(200));',
+              'pm.test("Reset code is never leaked in API response", () => {',
+              '    pm.expect(json.resetCode).to.be.undefined;',
+              '    pm.expect(json.otpCode).to.be.undefined;',
+              '    pm.expect(json.demoOtpHint).to.be.undefined;',
+              '});',
+            ],
+            description:
+              'Emails a 6-digit password reset code (valid for 15 minutes) to the registered email address for Patient, Doctor, or Workspace accounts.',
+          }),
+          buildItem({
+            name: 'Reset Password (Verify Code & Set New Password)',
+            method: 'POST',
+            pathSegments: ['api', 'auth', 'reset-password'],
+            tokenVar: '',
+            body: {
+              identifier: 'patient@demo.bd',
+              resetCode: '{{lastResetCode}}',
+              newPassword: 'NewSecurePassword@2026',
+            },
+            description:
+              'Verifies the 6-digit email reset code and updates the account password.',
+          }),
+          buildItem({
+            name: 'Change Password (Authenticated Profile Security)',
+            method: 'POST',
+            pathSegments: ['api', 'auth', 'change-password'],
+            tokenVar: 'patientToken',
+            body: {
+              currentPassword: 'Demo@2026',
+              newPassword: 'UpdatedPassword@2026',
+            },
+            testScript: [
+              'pm.test("Change password succeeds or rejects invalid current password", () => pm.expect(pm.response.code).to.be.oneOf([200, 401]));',
+            ],
+            description:
+              'Verifies the signed-in user current password and updates the password across their unified Patient, Doctor, and Workspace sessions.',
           }),
           buildItem({
             name: 'Register New Doctor (Auto-Creates Linked Patient Account)',

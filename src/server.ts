@@ -16,6 +16,12 @@ async function ensureSchemaAndSeedIfEmpty(): Promise<void> {
     SELECT to_regclass('public."PatientUser"')::text AS tbl
   `;
   if (rows?.[0]?.tbl) {
+    // Idempotent lightweight migration: allow Child/Dependent accounts without personal email/phone
+    await prisma
+      .$executeRawUnsafe(
+        'ALTER TABLE "PatientUser" ALTER COLUMN "email" DROP NOT NULL, ALTER COLUMN "phone" DROP NOT NULL;'
+      )
+      .catch(() => {});
     return;
   }
 

@@ -338,6 +338,109 @@
           }
         },
         {
+          "name": "Validate Family Maintainer (Before Child/Senior Registration)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "pm.test(\"Maintainer validation succeeds\", () => pm.expect(pm.response.code).to.eql(200));",
+                  "pm.test(\"Returns valid maintainer summary\", () => {",
+                  "    pm.expect(json.valid).to.eql(true);",
+                  "    pm.expect(json.maintainer.uniqueId).to.be.a(\"string\");",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"identifier\": \"PAT-2026-100001\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/patient/validate-maintainer",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "patient",
+                "validate-maintainer"
+              ],
+              "query": []
+            },
+            "description": "Verifies that a proposed Family Maintainer exists in the Patient Registry, is active, OTP-verified, adult (non-CHILD), and has an email for OTP delivery."
+          }
+        },
+        {
+          "name": "Register Child Patient (No Email/Phone Required — Maintainer OTP)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "pm.test(\"Child registration succeeds without email/phone\", () => pm.expect(pm.response.code).to.eql(201));",
+                  "pm.test(\"OTP routed to maintainer email without leaking code\", () => {",
+                  "    pm.expect(json.sentToMaintainerEmail).to.eql(true);",
+                  "    pm.expect(json.demoOtpHint).to.be.undefined;",
+                  "    pm.expect(json.otpCode).to.be.undefined;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Ayan Child Demo\",\n  \"password\": \"Demo@2026\",\n  \"accountType\": \"CHILD\",\n  \"maintainerIdentifier\": \"PAT-2026-100001\",\n  \"relationshipLabel\": \"Son\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/patient/register",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "patient",
+                "register"
+              ],
+              "query": []
+            },
+            "description": "Registers a CHILD patient without requiring their own email or phone number. Validates the Maintainer against the Patient Registry first and sends the 6-digit OTP to the Maintainer email."
+          }
+        },
+        {
           "name": "Resend Patient OTP (SMTP Only)",
           "event": [
             {
@@ -436,6 +539,156 @@
               "query": []
             },
             "description": "Verifies the 6-digit OTP and activates the Patient account."
+          }
+        },
+        {
+          "name": "Forgot Password (Send 6-Digit Email Reset Code)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "pm.test(\"Forgot password returns 200\", () => pm.expect(pm.response.code).to.eql(200));",
+                  "pm.test(\"Reset code is never leaked in API response\", () => {",
+                  "    pm.expect(json.resetCode).to.be.undefined;",
+                  "    pm.expect(json.otpCode).to.be.undefined;",
+                  "    pm.expect(json.demoOtpHint).to.be.undefined;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"identifier\": \"patient@demo.bd\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/forgot-password",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "forgot-password"
+              ],
+              "query": []
+            },
+            "description": "Emails a 6-digit password reset code (valid for 15 minutes) to the registered email address for Patient, Doctor, or Workspace accounts."
+          }
+        },
+        {
+          "name": "Reset Password (Verify Code & Set New Password)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status code is expected\", function () {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201, 403]);",
+                  "});",
+                  "pm.test(\"Response is valid JSON\", function () {",
+                  "    pm.response.to.be.json;",
+                  "});"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"identifier\": \"patient@demo.bd\",\n  \"resetCode\": \"{{lastResetCode}}\",\n  \"newPassword\": \"NewSecurePassword@2026\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/reset-password",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "reset-password"
+              ],
+              "query": []
+            },
+            "description": "Verifies the 6-digit email reset code and updates the account password."
+          }
+        },
+        {
+          "name": "Change Password (Authenticated Profile Security)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Change password succeeds or rejects invalid current password\", () => pm.expect(pm.response.code).to.be.oneOf([200, 401]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer {{patientToken}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"currentPassword\": \"Demo@2026\",\n  \"newPassword\": \"UpdatedPassword@2026\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/change-password",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "change-password"
+              ],
+              "query": []
+            },
+            "description": "Verifies the signed-in user current password and updates the password across their unified Patient, Doctor, and Workspace sessions."
           }
         },
         {

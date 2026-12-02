@@ -78,8 +78,8 @@ model PatientUser {
   id               String       @id @default(uuid())
   uniqueId         String       @unique
   name             String
-  email            String       @unique
-  phone            String       @unique
+  email            String?      @unique
+  phone            String?      @unique
   secondaryEmails  String[]     @default([])
   secondaryPhones  String[]     @default([])
   passwordHash     String

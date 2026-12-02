@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
+import crypto from 'crypto';
 import { prisma } from '../../config/prisma';
 import { env } from '../../config/env';
 import {
@@ -12,17 +13,161 @@ import {
   issueTokenPair,
   verifyRefreshToken,
 } from '../../middleware/security';
-import { sendOtpEmail } from '../../utils/mailer';
+import { sendOtpEmail, sendPasswordResetEmail } from '../../utils/mailer';
 
 export const authRouter = Router();
 
+const PASSWORD_RESET_PREFIX = 'RESET:';
+
 function generateRandomCode(prefix: string): string {
-  const num = Math.floor(100000 + Math.random() * 900000);
+  const num = crypto.randomInt(100000, 1000000);
   return `${prefix}-2026-${num}`;
 }
 
 function generateSixDigitOtp(): string {
-  return String(Math.floor(100000 + Math.random() * 900000));
+  return String(crypto.randomInt(100000, 1000000));
+}
+
+function hashPasswordResetCode(code: string): string {
+  const digest = crypto.createHash('sha256').update(code).digest('hex');
+  return `${PASSWORD_RESET_PREFIX}${digest}`;
+}
+
+function verifyHashedResetCode(stored: string | null, candidate: string): boolean {
+  if (!stored || !stored.startsWith(PASSWORD_RESET_PREFIX)) return false;
+  const expected = hashPasswordResetCode(candidate);
+  const a = Buffer.from(stored, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function maskEmailAddress(email: string): string {
+  const [local, domain] = email.split('@');
+  if (!local || !domain) return '***';
+  const visible = local.length <= 2 ? local.slice(0, 1) : local.slice(0, 2);
+  return `${visible}***@${domain}`;
+}
+
+async function findAndValidateMaintainer(identifier: string): Promise<{
+  maintainer?: {
+    id: string;
+    uniqueId: string;
+    name: string;
+    email: string | null;
+    accountType: string;
+    status: string;
+    isOtpVerified: boolean;
+  };
+  error?: string;
+  statusCode?: number;
+}> {
+  const cleanId = String(identifier || '').trim();
+  if (!cleanId) {
+    return {
+      error: 'Maintainer Patient ID, email, or phone number is required.',
+      statusCode: 400,
+    };
+  }
+
+  const maintainer = await prisma.patientUser.findFirst({
+    where: {
+      OR: [
+        { uniqueId: cleanId },
+        { email: cleanId.toLowerCase() },
+        { phone: cleanId },
+        { secondaryEmails: { has: cleanId.toLowerCase() } },
+        { secondaryPhones: { has: cleanId } },
+      ],
+    },
+    select: {
+      id: true,
+      uniqueId: true,
+      name: true,
+      email: true,
+      accountType: true,
+      status: true,
+      isOtpVerified: true,
+    },
+  });
+
+  if (!maintainer) {
+    return {
+      error: `No registered Patient account found matching "${cleanId}". A Child or Senior Maintainer must already exist in the Patient Registry.`,
+      statusCode: 404,
+    };
+  }
+
+  if (maintainer.status !== 'ACTIVE') {
+    return {
+      error: `Maintainer account (${maintainer.uniqueId}) is currently disabled and cannot manage dependent accounts.`,
+      statusCode: 400,
+    };
+  }
+
+  if (!maintainer.isOtpVerified) {
+    return {
+      error: `Maintainer account (${maintainer.uniqueId}) has not completed email verification yet.`,
+      statusCode: 400,
+    };
+  }
+
+  if (maintainer.accountType === 'CHILD') {
+    return {
+      error: `A Child account (${maintainer.uniqueId}) cannot be assigned as a Family Maintainer. Please assign an adult Standard Patient account.`,
+      statusCode: 400,
+    };
+  }
+
+  if (!maintainer.email) {
+    return {
+      error: `Maintainer account (${maintainer.uniqueId}) does not have a registered email address to receive verification codes.`,
+      statusCode: 400,
+    };
+  }
+
+  return { maintainer };
+}
+
+async function resolveDeliveryEmailForPatient(patient: {
+  id: string;
+  email: string | null;
+}): Promise<{
+  deliveryEmail: string;
+  viaMaintainer: boolean;
+  maintainerName?: string;
+  maintainerUniqueId?: string;
+} | null> {
+  if (patient.email) {
+    return {
+      deliveryEmail: patient.email,
+      viaMaintainer: false,
+    };
+  }
+
+  const rel = await prisma.familyRelationship.findFirst({
+    where: {
+      dependentId: patient.id,
+      status: { in: ['ACTIVE', 'PENDING'] },
+    },
+    orderBy: { createdAt: 'desc' },
+    include: {
+      maintainer: {
+        select: { email: true, name: true, uniqueId: true },
+      },
+    },
+  });
+
+  if (rel?.maintainer?.email) {
+    return {
+      deliveryEmail: rel.maintainer.email,
+      viaMaintainer: true,
+      maintainerName: rel.maintainer.name,
+      maintainerUniqueId: rel.maintainer.uniqueId,
+    };
+  }
+
+  return null;
 }
 
 export async function buildFullUserContext(patientId: string) {
@@ -166,7 +311,42 @@ export async function buildFullUserContext(patientId: string) {
   };
 }
 
-// 1. Patient Registration with OTP & Optional Child/Old Family Link
+// 0b. Validate Family Maintainer Against Existing Patient Registry (Before Child / Senior Registration)
+authRouter.post(
+  '/patient/validate-maintainer',
+  authRateLimiter,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const { identifier } = req.body || {};
+      const result = await findAndValidateMaintainer(String(identifier || ''));
+      if (result.error || !result.maintainer) {
+        res.status(result.statusCode || 400).json({
+          valid: false,
+          error: result.error || 'Invalid maintainer account.',
+        });
+        return;
+      }
+
+      res.json({
+        valid: true,
+        maintainer: {
+          uniqueId: result.maintainer.uniqueId,
+          name: result.maintainer.name,
+          maskedEmail: result.maintainer.email
+            ? maskEmailAddress(result.maintainer.email)
+            : null,
+        },
+      });
+    } catch (err: any) {
+      res.status(500).json({
+        valid: false,
+        error: 'Failed to validate maintainer account.',
+      });
+    }
+  }
+);
+
+// 1. Patient Registration with OTP & Validated Child/Senior Family Link
 authRouter.post(
   '/patient/register',
   authRateLimiter,
@@ -187,42 +367,110 @@ authRouter.post(
         nationalId,
       } = req.body;
 
-      if (!name || !email || !phone || !password) {
+      const validAccountType = ['NORMAL', 'CHILD', 'OLD'].includes(accountType)
+        ? (accountType as 'NORMAL' | 'CHILD' | 'OLD')
+        : 'NORMAL';
+
+      const cleanName = String(name || '').trim();
+      const cleanPassword = String(password || '');
+      const normalizedEmail = email ? String(email).trim().toLowerCase() : null;
+      const normalizedPhone = phone ? String(phone).trim() : null;
+      const cleanMaintainerId = maintainerIdentifier
+        ? String(maintainerIdentifier).trim()
+        : '';
+
+      if (!cleanName || !cleanPassword) {
         res.status(400).json({
-          error: 'Name, email, phone, and password are required.',
+          error: 'Full name and password are required.',
         });
         return;
       }
 
-      const normalizedEmail = String(email).trim().toLowerCase();
-      const normalizedPhone = String(phone).trim();
-
-      const existing = await prisma.patientUser.findFirst({
-        where: {
-          OR: [{ email: normalizedEmail }, { phone: normalizedPhone }],
-        },
-      });
-
-      if (existing) {
-        res.status(409).json({
-          error: 'An account with this email or phone number already exists.',
+      if (cleanPassword.length < 6) {
+        res.status(400).json({
+          error: 'Password must be at least 6 characters long.',
         });
         return;
       }
 
-      const passwordHash = await bcrypt.hash(String(password), 10);
+      if (validAccountType === 'NORMAL' && (!normalizedEmail || !normalizedPhone)) {
+        res.status(400).json({
+          error: 'Name, email, phone, and password are required for a Standard account.',
+        });
+        return;
+      }
+
+      // For CHILD or OLD accounts: email & phone are optional when a verified Maintainer is assigned.
+      // Whenever a Maintainer is required OR supplied, validate it strictly BEFORE creating the patient!
+      let validatedMaintainer: {
+        id: string;
+        uniqueId: string;
+        name: string;
+        email: string | null;
+      } | null = null;
+
+      if (validAccountType === 'CHILD' || validAccountType === 'OLD') {
+        const missingOwnContact = !normalizedEmail || !normalizedPhone;
+        if ((validAccountType === 'CHILD' || missingOwnContact) && !cleanMaintainerId) {
+          res.status(400).json({
+            error:
+              validAccountType === 'CHILD'
+                ? 'A registered Family Maintainer (parent/guardian Patient ID, email, or phone) is required to create a Child account.'
+                : 'Provide either an email and phone number, or a valid registered Family Maintainer for a Senior account.',
+          });
+          return;
+        }
+
+        if (cleanMaintainerId) {
+          const check = await findAndValidateMaintainer(cleanMaintainerId);
+          if (check.error || !check.maintainer) {
+            res.status(check.statusCode || 400).json({
+              error: check.error || 'Maintainer account not found in the Patient Registry.',
+            });
+            return;
+          }
+          validatedMaintainer = check.maintainer;
+        }
+      }
+
+      // Check duplicates only on provided (non-null) email / phone
+      const duplicateChecks: any[] = [];
+      if (normalizedEmail) duplicateChecks.push({ email: normalizedEmail });
+      if (normalizedPhone) duplicateChecks.push({ phone: normalizedPhone });
+
+      if (duplicateChecks.length > 0) {
+        const existing = await prisma.patientUser.findFirst({
+          where: { OR: duplicateChecks },
+        });
+        if (existing) {
+          res.status(409).json({
+            error:
+              validAccountType === 'CHILD'
+                ? 'This email or phone number is already registered. For a Child account, leave Email and Phone blank and assign the parent/guardian as Maintainer instead.'
+                : 'An account with this email or phone number already exists.',
+          });
+          return;
+        }
+      }
+
+      const otpRecipientEmail = normalizedEmail || validatedMaintainer?.email || null;
+      if (!otpRecipientEmail) {
+        res.status(400).json({
+          error:
+            'An email address (either the patient’s own or a verified Family Maintainer’s) is required for OTP verification.',
+        });
+        return;
+      }
+
+      const passwordHash = await bcrypt.hash(cleanPassword, 10);
       const uniqueId = generateRandomCode('PAT');
       const otpCode = generateSixDigitOtp();
       const otpExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
 
-      const validAccountType = ['NORMAL', 'CHILD', 'OLD'].includes(accountType)
-        ? accountType
-        : 'NORMAL';
-
       const createdPatient = await prisma.patientUser.create({
         data: {
           uniqueId,
-          name: String(name).trim(),
+          name: cleanName,
           email: normalizedEmail,
           phone: normalizedPhone,
           passwordHash,
@@ -246,51 +494,35 @@ authRouter.post(
         },
       });
 
-      // If registering as CHILD or OLD and specifying a Maintainer account
       let familyLinkCreated = null;
-      if (
-        (validAccountType === 'CHILD' || validAccountType === 'OLD') &&
-        maintainerIdentifier
-      ) {
-        const cleanId = String(maintainerIdentifier).trim();
-        const maintainer = await prisma.patientUser.findFirst({
-          where: {
-            OR: [
-              { uniqueId: cleanId },
-              { email: cleanId.toLowerCase() },
-              { phone: cleanId },
-            ],
+      if (validatedMaintainer && validatedMaintainer.id !== createdPatient.id) {
+        familyLinkCreated = await prisma.familyRelationship.create({
+          data: {
+            maintainerId: validatedMaintainer.id,
+            dependentId: createdPatient.id,
+            relationshipType: validAccountType as any,
+            relationshipLabel:
+              relationshipLabel ||
+              (validAccountType === 'CHILD' ? 'Child Dependent' : 'Senior Parent'),
+            initiatedBy: 'DEPENDENT',
+            status: 'PENDING',
           },
         });
 
-        if (maintainer && maintainer.id !== createdPatient.id) {
-          familyLinkCreated = await prisma.familyRelationship.create({
-            data: {
-              maintainerId: maintainer.id,
-              dependentId: createdPatient.id,
-              relationshipType: validAccountType as any,
-              relationshipLabel:
-                relationshipLabel ||
-                (validAccountType === 'CHILD' ? 'Child Dependent' : 'Senior Parent'),
-              initiatedBy: 'DEPENDENT',
-              status: 'PENDING',
-            },
-          });
-
-          await prisma.notification.create({
-            data: {
-              recipientPatientId: maintainer.id,
-              type: 'FAMILY_INVITATION',
-              title: 'New Family Account Maintainer Request',
-              message: `${createdPatient.name} (${createdPatient.uniqueId}) registered as a ${validAccountType} account and requested you as their Family Maintainer.`,
-              metadata: { familyRelationshipId: familyLinkCreated.id },
-            },
-          });
-        }
+        await prisma.notification.create({
+          data: {
+            recipientPatientId: validatedMaintainer.id,
+            type: 'FAMILY_INVITATION',
+            title: 'New Family Account Maintainer Request',
+            message: `${createdPatient.name} (${createdPatient.uniqueId}) registered as a ${validAccountType} account and requested you as their Family Maintainer.`,
+            metadata: { familyRelationshipId: familyLinkCreated.id },
+          },
+        });
       }
 
+      const sentToMaintainerEmail = !normalizedEmail && Boolean(validatedMaintainer?.email);
       const mailResult = await sendOtpEmail(
-        normalizedEmail,
+        otpRecipientEmail,
         createdPatient.name,
         otpCode,
         uniqueId
@@ -299,14 +531,25 @@ authRouter.post(
       const emailDeliveryWarning =
         !mailResult.sentViaSmtp && process.env.NODE_ENV !== 'test';
 
+      const maskedTarget = maskEmailAddress(otpRecipientEmail);
       res.status(201).json({
         message: emailDeliveryWarning
           ? 'Patient account created, but the verification email could not be delivered right now. Please click Resend Code to try again.'
-          : 'Patient registered successfully. Please check your email for the 6-digit verification code.',
+          : sentToMaintainerEmail
+            ? `Child/Dependent account created (${createdPatient.uniqueId}). Verification code sent to Maintainer (${validatedMaintainer?.name}) at ${maskedTarget}.`
+            : 'Patient registered successfully. Please check your email for the 6-digit verification code.',
         uniqueId: createdPatient.uniqueId,
         patientId: createdPatient.id,
         email: createdPatient.email,
         phone: createdPatient.phone,
+        otpTargetEmailMasked: maskedTarget,
+        sentToMaintainerEmail,
+        maintainerSummary: validatedMaintainer
+          ? {
+              name: validatedMaintainer.name,
+              uniqueId: validatedMaintainer.uniqueId,
+            }
+          : null,
         requiresOtp: true,
         sentViaSmtp: mailResult.sentViaSmtp,
         familyLinkCreated,
@@ -353,7 +596,7 @@ authRouter.post(
         const tokens = issueTokenPair({
           patientId: patient.id,
           uniqueId: patient.uniqueId,
-          email: patient.email,
+          email: patient.email || '',
           name: patient.name,
           isCentralRegistry: false,
         });
@@ -397,7 +640,7 @@ authRouter.post(
       const tokens = issueTokenPair({
         patientId: patient.id,
         uniqueId: patient.uniqueId,
-        email: patient.email,
+        email: patient.email || '',
         name: patient.name,
         isCentralRegistry: false,
       });
@@ -446,6 +689,15 @@ authRouter.post(
         return;
       }
 
+      const delivery = await resolveDeliveryEmailForPatient(patient);
+      if (!delivery) {
+        res.status(400).json({
+          error:
+            'No registered email or linked Family Maintainer email was found for this account.',
+        });
+        return;
+      }
+
       const otpCode = generateSixDigitOtp();
       const otpExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
 
@@ -455,7 +707,7 @@ authRouter.post(
       });
 
       const mailResult = await sendOtpEmail(
-        patient.email,
+        delivery.deliveryEmail,
         patient.name,
         otpCode,
         patient.uniqueId
@@ -470,8 +722,19 @@ authRouter.post(
         return;
       }
 
+      const maskedTarget = maskEmailAddress(delivery.deliveryEmail);
       res.json({
-        message: 'A new 6-digit verification code has been sent to your email.',
+        message: delivery.viaMaintainer
+          ? `A new 6-digit verification code has been sent to Maintainer (${delivery.maintainerName}) at ${maskedTarget}.`
+          : `A new 6-digit verification code has been sent to ${maskedTarget}.`,
+        otpTargetEmailMasked: maskedTarget,
+        sentToMaintainerEmail: delivery.viaMaintainer,
+        maintainerSummary: delivery.viaMaintainer
+          ? {
+              name: delivery.maintainerName,
+              uniqueId: delivery.maintainerUniqueId,
+            }
+          : null,
         sentViaSmtp: mailResult.sentViaSmtp,
       });
     } catch (err: any) {
@@ -641,7 +904,7 @@ authRouter.post(
       const tokens = issueTokenPair({
         patientId: patient.id,
         uniqueId: patient.uniqueId,
-        email: patient.email,
+        email: patient.email || '',
         name: patient.name,
         isCentralRegistry: false,
         doctorId: doctorProfile.id,
@@ -885,7 +1148,7 @@ authRouter.post(
       const tokens = issueTokenPair({
         patientId: ownerPatient.id,
         uniqueId: ownerPatient.uniqueId,
-        email: ownerPatient.email,
+        email: ownerPatient.email || '',
         name: ownerPatient.name,
         isCentralRegistry: false,
       });
@@ -993,12 +1256,25 @@ authRouter.post(
       }
 
       if (!patient.isOtpVerified) {
+        const delivery = await resolveDeliveryEmailForPatient(patient);
+        const maskedTarget = delivery
+          ? maskEmailAddress(delivery.deliveryEmail)
+          : undefined;
         res.status(403).json({
-          error:
-            'Please verify your account with the 6-digit OTP sent to your email before logging in.',
+          error: delivery?.viaMaintainer
+            ? `Please verify this account with the 6-digit OTP sent to Maintainer (${delivery.maintainerName}) at ${maskedTarget} before logging in.`
+            : 'Please verify your account with the 6-digit OTP sent to your email before logging in.',
           requiresOtp: true,
           email: patient.email,
           uniqueId: patient.uniqueId,
+          otpTargetEmailMasked: maskedTarget,
+          sentToMaintainerEmail: Boolean(delivery?.viaMaintainer),
+          maintainerSummary: delivery?.viaMaintainer
+            ? {
+                name: delivery.maintainerName,
+                uniqueId: delivery.maintainerUniqueId,
+              }
+            : null,
         });
         return;
       }
@@ -1007,7 +1283,7 @@ authRouter.post(
       const tokens = issueTokenPair({
         patientId: patient.id,
         uniqueId: patient.uniqueId,
-        email: patient.email,
+        email: patient.email || '',
         name: patient.name,
         isCentralRegistry: false,
         doctorId: context?.doctorProfile?.id,
@@ -1105,7 +1381,7 @@ authRouter.post(
       const tokens = issueTokenPair({
         patientId: patient.id,
         uniqueId: patient.uniqueId,
-        email: patient.email,
+        email: patient.email || '',
         name: patient.name,
         isCentralRegistry: false,
         doctorId: context?.doctorProfile?.id,
@@ -1119,6 +1395,338 @@ authRouter.post(
     } catch (err: any) {
       res.status(500).json({
         error: 'Failed to refresh session',
+        details: err?.message,
+      });
+    }
+  }
+);
+
+// 6c. Forgot Password — Request 6-Digit Email Reset Code (Patients, Doctors & Workspace Accounts)
+authRouter.post(
+  '/forgot-password',
+  authRateLimiter,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const { identifier } = req.body || {};
+      if (!identifier || !String(identifier).trim()) {
+        res.status(400).json({
+          error: 'Email, phone number, or Patient/Doctor ID is required.',
+        });
+        return;
+      }
+
+      const cleanId = String(identifier).trim();
+
+      if (
+        cleanId.toLowerCase() === env.CENTRAL_REGISTRY.EMAIL.toLowerCase() ||
+        cleanId === env.CENTRAL_REGISTRY.CODE ||
+        cleanId === env.CENTRAL_REGISTRY.PHONE
+      ) {
+        res.status(400).json({
+          error:
+            'Central Registry (DGHS) credentials are managed via server environment configuration (.env).',
+        });
+        return;
+      }
+
+      const patient = await prisma.patientUser.findFirst({
+        where: {
+          OR: [
+            { email: cleanId.toLowerCase() },
+            { phone: cleanId },
+            { uniqueId: cleanId },
+            { secondaryEmails: { has: cleanId.toLowerCase() } },
+            { secondaryPhones: { has: cleanId } },
+            { doctorProfile: { is: { doctorIdCode: cleanId } } },
+          ],
+        },
+      });
+
+      const genericSuccessMessage =
+        'If an account matches that identifier, a 6-digit password reset code has been sent to its registered email.';
+
+      if (!patient) {
+        res.json({
+          message: genericSuccessMessage,
+          sentViaSmtp: false,
+        });
+        return;
+      }
+
+      if (patient.status === 'DISABLED') {
+        res.status(403).json({
+          error:
+            'Your account has been disabled by the Central Registry (DGHS). Please contact DGHS administration.',
+          code: 'ACCOUNT_DISABLED',
+        });
+        return;
+      }
+
+      const delivery = await resolveDeliveryEmailForPatient(patient);
+      if (!delivery) {
+        res.status(400).json({
+          error:
+            'No registered email or Family Maintainer email is linked to this account.',
+        });
+        return;
+      }
+
+      const resetCode = generateSixDigitOtp();
+      const otpExpiresAt = new Date(Date.now() + 15 * 60 * 1000);
+
+      await prisma.patientUser.update({
+        where: { id: patient.id },
+        data: {
+          otpCode: hashPasswordResetCode(resetCode),
+          otpExpiresAt,
+        },
+      });
+
+      const mailResult = await sendPasswordResetEmail(
+        delivery.deliveryEmail,
+        patient.name,
+        resetCode,
+        patient.uniqueId
+      );
+
+      if (!mailResult.sentViaSmtp && process.env.NODE_ENV !== 'test') {
+        res.status(502).json({
+          error:
+            'Failed to deliver password reset email via SMTP. Please try again shortly.',
+          sentViaSmtp: false,
+        });
+        return;
+      }
+
+      const maskedTarget = maskEmailAddress(delivery.deliveryEmail);
+      await prisma.patientActivityLog.create({
+        data: {
+          patientId: patient.id,
+          action: 'PASSWORD_RESET_REQUESTED',
+          description: delivery.viaMaintainer
+            ? `Password reset verification code sent to Maintainer (${delivery.maintainerUniqueId})`
+            : 'Password reset verification code sent to registered email',
+        },
+      });
+
+      res.json({
+        message: delivery.viaMaintainer
+          ? `A 6-digit password reset code has been sent to Maintainer (${delivery.maintainerName}) at ${maskedTarget}.`
+          : genericSuccessMessage,
+        maskedEmail: maskedTarget,
+        sentToMaintainerEmail: delivery.viaMaintainer,
+        sentViaSmtp: mailResult.sentViaSmtp,
+      });
+    } catch (err: any) {
+      res.status(500).json({
+        error: 'Failed to process password reset request',
+        details: err?.message,
+      });
+    }
+  }
+);
+
+// 6d. Reset Password — Verify 6-Digit Email Code & Save New Password
+authRouter.post(
+  '/reset-password',
+  authRateLimiter,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const { identifier, resetCode, newPassword } = req.body || {};
+      if (!identifier || !resetCode || !newPassword) {
+        res.status(400).json({
+          error: 'Identifier, 6-digit reset code, and new password are required.',
+        });
+        return;
+      }
+
+      const cleanId = String(identifier).trim();
+      const cleanCode = String(resetCode).trim();
+      const cleanPassword = String(newPassword);
+
+      if (!/^\d{6}$/.test(cleanCode)) {
+        res.status(400).json({
+          error: 'Please enter the 6-digit verification code sent to your email.',
+        });
+        return;
+      }
+
+      if (cleanPassword.length < 6) {
+        res.status(400).json({
+          error: 'New password must be at least 6 characters long.',
+        });
+        return;
+      }
+
+      const patient = await prisma.patientUser.findFirst({
+        where: {
+          OR: [
+            { email: cleanId.toLowerCase() },
+            { phone: cleanId },
+            { uniqueId: cleanId },
+            { secondaryEmails: { has: cleanId.toLowerCase() } },
+            { secondaryPhones: { has: cleanId } },
+            { doctorProfile: { is: { doctorIdCode: cleanId } } },
+          ],
+        },
+      });
+
+      if (!patient) {
+        res.status(400).json({
+          error:
+            'Invalid or expired password reset code. Please request a new code and try again.',
+        });
+        return;
+      }
+
+      if (patient.status === 'DISABLED') {
+        res.status(403).json({
+          error:
+            'Your account has been disabled by the Central Registry (DGHS). Please contact DGHS administration.',
+          code: 'ACCOUNT_DISABLED',
+        });
+        return;
+      }
+
+      const isExpired = !patient.otpExpiresAt || patient.otpExpiresAt < new Date();
+      if (isExpired || !verifyHashedResetCode(patient.otpCode, cleanCode)) {
+        res.status(400).json({
+          error:
+            'Invalid or expired password reset code. Please request a new code and try again.',
+        });
+        return;
+      }
+
+      const passwordHash = await bcrypt.hash(cleanPassword, 10);
+
+      await prisma.patientUser.update({
+        where: { id: patient.id },
+        data: {
+          passwordHash,
+          isOtpVerified: true,
+          otpCode: null,
+          otpExpiresAt: null,
+        },
+      });
+
+      await prisma.patientActivityLog.create({
+        data: {
+          patientId: patient.id,
+          action: 'PASSWORD_RESET_COMPLETED',
+          description: 'Account password reset completed via email verification code',
+        },
+      });
+
+      res.json({
+        message:
+          'Your password has been reset successfully. You can now sign in with your new password.',
+      });
+    } catch (err: any) {
+      res.status(500).json({
+        error: 'Failed to reset password',
+        details: err?.message,
+      });
+    }
+  }
+);
+
+// 6e. Change Password — Authenticated User (Patient, Doctor, or Workspace Account)
+authRouter.post(
+  '/change-password',
+  authenticateToken,
+  authRateLimiter,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      if (req.user?.isCentralRegistry) {
+        res.status(400).json({
+          error:
+            'Central Registry (DGHS) credentials are managed via server environment configuration (.env).',
+        });
+        return;
+      }
+
+      if (!req.user?.patientId) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+
+      const { currentPassword, newPassword } = req.body || {};
+      if (
+        typeof currentPassword !== 'string' ||
+        !currentPassword ||
+        typeof newPassword !== 'string' ||
+        !newPassword
+      ) {
+        res.status(400).json({
+          error: 'Both current password and new password are required.',
+        });
+        return;
+      }
+
+      if (newPassword.length < 6) {
+        res.status(400).json({
+          error: 'New password must be at least 6 characters long.',
+        });
+        return;
+      }
+
+      if (newPassword === currentPassword) {
+        res.status(400).json({
+          error: 'New password must be different from your current password.',
+        });
+        return;
+      }
+
+      const patient = await prisma.patientUser.findUnique({
+        where: { id: req.user.patientId },
+      });
+
+      if (!patient) {
+        res.status(404).json({ error: 'Account not found.' });
+        return;
+      }
+
+      if (patient.status === 'DISABLED') {
+        res.status(403).json({
+          error:
+            'Your account has been disabled by the Central Registry (DGHS). Please contact DGHS administration.',
+          code: 'ACCOUNT_DISABLED',
+        });
+        return;
+      }
+
+      const isCurrentValid = await bcrypt.compare(
+        currentPassword,
+        patient.passwordHash
+      );
+      if (!isCurrentValid) {
+        res.status(401).json({
+          error: 'Current password is incorrect. Please check and try again.',
+          code: 'INVALID_CURRENT_PASSWORD',
+        });
+        return;
+      }
+
+      const passwordHash = await bcrypt.hash(newPassword, 10);
+      await prisma.patientUser.update({
+        where: { id: patient.id },
+        data: { passwordHash },
+      });
+
+      await prisma.patientActivityLog.create({
+        data: {
+          patientId: patient.id,
+          action: 'PASSWORD_CHANGED',
+          description: 'Account password updated from Profile security settings',
+        },
+      });
+
+      res.json({
+        message: 'Password changed successfully.',
+      });
+    } catch (err: any) {
+      res.status(500).json({
+        error: 'Failed to change password',
         details: err?.message,
       });
     }

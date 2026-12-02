@@ -856,4 +856,189 @@ describe('Unified Health Platform — Comprehensive End-to-End API & Security Su
     });
     expect(badRefreshRes.status).toBe(401);
   });
+
+  it('12. Forgot Password & Reset Password flow hashes reset code and resets password securely without leaking codes', async () => {
+    const crypto = await import('crypto');
+
+    // Request password reset for registered patient
+    const forgotRes = await request(app)
+      .post('/api/auth/forgot-password')
+      .send({ identifier: 'newpatient.e2e@demo.bd' });
+    expect(forgotRes.status).toBe(200);
+    expect(forgotRes.body.resetCode).toBeUndefined();
+    expect(forgotRes.body.otpCode).toBeUndefined();
+    expect(forgotRes.body.demoOtpHint).toBeUndefined();
+    expect(forgotRes.body.maskedEmail).toBe('ne***@demo.bd');
+
+    // Stored otpCode must be hashed with RESET: prefix (never plaintext 6 digits)
+    const afterForgot = await prisma.patientUser.findUnique({
+      where: { email: 'newpatient.e2e@demo.bd' },
+      select: { id: true, otpCode: true, otpExpiresAt: true },
+    });
+    expect(afterForgot?.otpCode).toMatch(/^RESET:[a-f0-9]{64}$/);
+
+    // Central Registry (.env) account cannot be reset via email flow
+    const dghsForgot = await request(app)
+      .post('/api/auth/forgot-password')
+      .send({ identifier: 'dghs@health.gov.bd' });
+    expect(dghsForgot.status).toBe(400);
+
+    // Wrong code is rejected
+    const wrongCodeRes = await request(app)
+      .post('/api/auth/reset-password')
+      .send({
+        identifier: 'newpatient.e2e@demo.bd',
+        resetCode: '000000',
+        newPassword: 'ResetPass@2026',
+      });
+    expect(wrongCodeRes.status).toBe(400);
+
+    // Seed a known hashed reset code to verify timing-safe match & password update
+    const knownCode = '654321';
+    const hashed = `RESET:${crypto.createHash('sha256').update(knownCode).digest('hex')}`;
+    await prisma.patientUser.update({
+      where: { id: afterForgot!.id },
+      data: { otpCode: hashed, otpExpiresAt: new Date(Date.now() + 10 * 60 * 1000) },
+    });
+
+    const resetRes = await request(app)
+      .post('/api/auth/reset-password')
+      .send({
+        identifier: 'newpatient.e2e@demo.bd',
+        resetCode: knownCode,
+        newPassword: 'ResetPass@2026',
+      });
+    expect(resetRes.status).toBe(200);
+
+    // Old password fails, new password succeeds
+    const oldLogin = await request(app).post('/api/auth/login').send({
+      identifier: 'newpatient.e2e@demo.bd',
+      password: 'Demo@2026',
+    });
+    expect(oldLogin.status).toBe(401);
+
+    const newLogin = await request(app).post('/api/auth/login').send({
+      identifier: 'newpatient.e2e@demo.bd',
+      password: 'ResetPass@2026',
+    });
+    expect(newLogin.status).toBe(200);
+    expect(newLogin.body.token).toBeDefined();
+  });
+
+  it('13. Child registration works without email/phone, strictly validates Family Maintainer against Patient Registry, and Change Password verifies current password', async () => {
+    // 1. Validate non-existent maintainer returns 404
+    const badCheck = await request(app)
+      .post('/api/auth/patient/validate-maintainer')
+      .send({ identifier: 'PAT-2026-999999' });
+    expect(badCheck.status).toBe(404);
+
+    // 2. Validate existing active adult patient returns 200
+    const goodCheck = await request(app)
+      .post('/api/auth/patient/validate-maintainer')
+      .send({ identifier: 'patient@demo.bd' });
+    expect(goodCheck.status).toBe(200);
+    expect(goodCheck.body.valid).toBe(true);
+    expect(goodCheck.body.maintainer?.uniqueId).toBeDefined();
+
+    // 3. Registering a CHILD with a non-existent maintainer fails BEFORE creating any DB row
+    const badChildReg = await request(app)
+      .post('/api/auth/patient/register')
+      .send({
+        name: 'Ghost Child Rejected',
+        password: 'ChildPass@2026',
+        accountType: 'CHILD',
+        maintainerIdentifier: 'nonexistent.maintainer@demo.bd',
+      });
+    expect(badChildReg.status).toBe(404);
+    const ghostRow = await prisma.patientUser.findFirst({
+      where: { name: 'Ghost Child Rejected' },
+    });
+    expect(ghostRow).toBeNull();
+
+    // 4. Registering a CHILD with NO email and NO phone and a valid maintainer succeeds
+    const childReg = await request(app)
+      .post('/api/auth/patient/register')
+      .send({
+        name: 'Ayan Child Test',
+        password: 'ChildPass@2026',
+        accountType: 'CHILD',
+        maintainerIdentifier: 'patient@demo.bd',
+        relationshipLabel: 'Son',
+      });
+    expect(childReg.status).toBe(201);
+    expect(childReg.body.email).toBeNull();
+    expect(childReg.body.phone).toBeNull();
+    expect(childReg.body.sentToMaintainerEmail).toBe(true);
+    expect(childReg.body.uniqueId).toMatch(/^PAT-/);
+    expect(childReg.body.demoOtpHint).toBeUndefined();
+
+    // Verify OTP using generated uniqueId
+    const childDb = await prisma.patientUser.findUnique({
+      where: { uniqueId: childReg.body.uniqueId },
+      select: { id: true, otpCode: true, email: true, phone: true },
+    });
+    expect(childDb?.email).toBeNull();
+    expect(childDb?.phone).toBeNull();
+    expect(childDb?.otpCode).toMatch(/^\d{6}$/);
+
+    const verifyChild = await request(app)
+      .post('/api/auth/patient/verify-otp')
+      .send({
+        identifier: childReg.body.uniqueId,
+        otpCode: childDb!.otpCode,
+      });
+    expect(verifyChild.status).toBe(200);
+    const childToken = verifyChild.body.token;
+    expect(childToken).toBeDefined();
+
+    // 5. Child account cannot be assigned as another child's maintainer
+    const childAsMaintainer = await request(app)
+      .post('/api/auth/patient/validate-maintainer')
+      .send({ identifier: childReg.body.uniqueId });
+    expect(childAsMaintainer.status).toBe(400);
+
+    // 6. Change Password rejects wrong currentPassword (401 + INVALID_CURRENT_PASSWORD)
+    const wrongCurrent = await request(app)
+      .post('/api/auth/change-password')
+      .set('Authorization', `Bearer ${childToken}`)
+      .send({
+        currentPassword: 'WrongPassword',
+        newPassword: 'UpdatedChild@2026',
+      });
+    expect(wrongCurrent.status).toBe(401);
+    expect(wrongCurrent.body.code).toBe('INVALID_CURRENT_PASSWORD');
+
+    // 7. PATCH /api/patient/profile rejects direct unverified newPassword mutation
+    const bypassAttempt = await request(app)
+      .patch('/api/patient/profile')
+      .set('Authorization', `Bearer ${childToken}`)
+      .send({ newPassword: 'Bypassed@2026' });
+    expect(bypassAttempt.status).toBe(400);
+
+    // 8. Change Password succeeds with valid currentPassword & newPassword
+    const changeOk = await request(app)
+      .post('/api/auth/change-password')
+      .set('Authorization', `Bearer ${childToken}`)
+      .send({
+        currentPassword: 'ChildPass@2026',
+        newPassword: 'UpdatedChild@2026',
+      });
+    expect(changeOk.status).toBe(200);
+
+    // 9. Child can log in via uniqueId with the new password (old password fails)
+    const childOldLogin = await request(app).post('/api/auth/login').send({
+      identifier: childReg.body.uniqueId,
+      password: 'ChildPass@2026',
+    });
+    expect(childOldLogin.status).toBe(401);
+
+    const childNewLogin = await request(app).post('/api/auth/login').send({
+      identifier: childReg.body.uniqueId,
+      password: 'UpdatedChild@2026',
+    });
+    expect(childNewLogin.status).toBe(200);
+    expect(childNewLogin.body.user?.patient?.uniqueId).toBe(
+      childReg.body.uniqueId
+    );
+  });
 });
