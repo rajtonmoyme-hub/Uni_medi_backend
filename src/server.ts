@@ -10,6 +10,7 @@ import {
   stopLocalPostgres,
 } from './scripts/ensure-postgres';
 import { seedDatabase } from '../prisma/seed';
+import { seedDummyLogins } from './scripts/seed-dummy-logins';
 
 async function ensureSchemaAndSeedIfEmpty(): Promise<void> {
   const rows = await prisma.$queryRaw<Array<{ tbl: string | null }>>`
@@ -22,6 +23,16 @@ async function ensureSchemaAndSeedIfEmpty(): Promise<void> {
         'ALTER TABLE "PatientUser" ALTER COLUMN "email" DROP NOT NULL, ALTER COLUMN "phone" DROP NOT NULL;'
       )
       .catch(() => {});
+
+    // Ensure the universal 12345678 dummy accounts exist in upgraded demo/packaged DBs
+    if (env.DEMO_MODE) {
+      const dummyMarker = await prisma.patientUser
+        .findUnique({ where: { uniqueId: 'PAT-2026-810001' }, select: { id: true } })
+        .catch(() => null);
+      if (!dummyMarker) {
+        await seedDummyLogins(prisma);
+      }
+    }
     return;
   }
 
