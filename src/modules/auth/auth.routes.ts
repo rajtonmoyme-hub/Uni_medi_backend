@@ -9,7 +9,8 @@ import {
 import {
   authenticateToken,
   authRateLimiter,
-  signAuthToken,
+  issueTokenPair,
+  verifyRefreshToken,
 } from '../../middleware/security';
 import { sendOtpEmail } from '../../utils/mailer';
 
@@ -349,7 +350,7 @@ authRouter.post(
       }
 
       if (patient.isOtpVerified) {
-        const token = signAuthToken({
+        const tokens = issueTokenPair({
           patientId: patient.id,
           uniqueId: patient.uniqueId,
           email: patient.email,
@@ -359,7 +360,7 @@ authRouter.post(
         const context = await buildFullUserContext(patient.id);
         res.json({
           message: 'Account is already verified.',
-          token,
+          ...tokens,
           user: context,
         });
         return;
@@ -393,7 +394,7 @@ authRouter.post(
         },
       });
 
-      const token = signAuthToken({
+      const tokens = issueTokenPair({
         patientId: patient.id,
         uniqueId: patient.uniqueId,
         email: patient.email,
@@ -405,7 +406,7 @@ authRouter.post(
 
       res.json({
         message: 'OTP verified successfully. Welcome to the Unified Health Platform!',
-        token,
+        ...tokens,
         user: context,
       });
     } catch (err: any) {
@@ -637,7 +638,7 @@ authRouter.post(
         },
       });
 
-      const token = signAuthToken({
+      const tokens = issueTokenPair({
         patientId: patient.id,
         uniqueId: patient.uniqueId,
         email: patient.email,
@@ -651,7 +652,7 @@ authRouter.post(
       res.status(201).json({
         message:
           'Doctor registration submitted for Central Registry (DGHS) approval. Your linked Patient account has also been created automatically.',
-        token,
+        ...tokens,
         user: context,
       });
     } catch (err: any) {
@@ -881,7 +882,7 @@ authRouter.post(
         },
       });
 
-      const token = signAuthToken({
+      const tokens = issueTokenPair({
         patientId: ownerPatient.id,
         uniqueId: ownerPatient.uniqueId,
         email: ownerPatient.email,
@@ -894,7 +895,7 @@ authRouter.post(
       res.status(201).json({
         message:
           'Hospital/Workspace registration submitted for Central Registry (DGHS) approval.',
-        token,
+        ...tokens,
         workspace,
         user: context,
       });
@@ -930,7 +931,7 @@ authRouter.post(
           cleanId === env.CENTRAL_REGISTRY.PHONE) &&
         String(password) === env.CENTRAL_REGISTRY.PASSWORD
       ) {
-        const token = signAuthToken({
+        const tokens = issueTokenPair({
           email: env.CENTRAL_REGISTRY.EMAIL,
           name: env.CENTRAL_REGISTRY.NAME,
           isCentralRegistry: true,
@@ -938,7 +939,7 @@ authRouter.post(
 
         res.json({
           message: 'Authenticated as Central Registry (DGHS).',
-          token,
+          ...tokens,
           user: {
             isCentralRegistry: true,
             centralRegistry: {
@@ -1003,7 +1004,7 @@ authRouter.post(
       }
 
       const context = await buildFullUserContext(patient.id);
-      const token = signAuthToken({
+      const tokens = issueTokenPair({
         patientId: patient.id,
         uniqueId: patient.uniqueId,
         email: patient.email,
@@ -1014,12 +1015,110 @@ authRouter.post(
 
       res.json({
         message: 'Login successful.',
-        token,
+        ...tokens,
         user: context,
       });
     } catch (err: any) {
       res.status(500).json({
         error: 'Login failed',
+        details: err?.message,
+      });
+    }
+  }
+);
+
+// 6b. Refresh Access Token using Valid Refresh Token (Controlled via ACCESS_TOKEN_EXPIRES_IN & REFRESH_TOKEN_EXPIRES_IN in .env)
+authRouter.post(
+  '/refresh',
+  authRateLimiter,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const { refreshToken } = req.body || {};
+      if (!refreshToken || typeof refreshToken !== 'string') {
+        res.status(400).json({
+          error: 'refreshToken is required.',
+          code: 'REFRESH_TOKEN_REQUIRED',
+        });
+        return;
+      }
+
+      let decoded;
+      try {
+        decoded = verifyRefreshToken(refreshToken.trim());
+      } catch {
+        res.status(401).json({
+          error: 'Invalid or expired refresh token. Please sign in again.',
+          code: 'INVALID_REFRESH_TOKEN',
+        });
+        return;
+      }
+
+      if (decoded.isCentralRegistry) {
+        const tokens = issueTokenPair({
+          email: env.CENTRAL_REGISTRY.EMAIL,
+          name: env.CENTRAL_REGISTRY.NAME,
+          isCentralRegistry: true,
+        });
+        res.json({
+          message: 'Session refreshed.',
+          ...tokens,
+          user: {
+            isCentralRegistry: true,
+            centralRegistry: {
+              name: env.CENTRAL_REGISTRY.NAME,
+              email: env.CENTRAL_REGISTRY.EMAIL,
+              code: env.CENTRAL_REGISTRY.CODE,
+              phone: env.CENTRAL_REGISTRY.PHONE,
+            },
+          },
+        });
+        return;
+      }
+
+      if (!decoded.patientId) {
+        res.status(401).json({
+          error: 'Invalid refresh token payload.',
+          code: 'INVALID_REFRESH_TOKEN',
+        });
+        return;
+      }
+
+      const patient = await prisma.patientUser.findUnique({
+        where: { id: decoded.patientId },
+      });
+
+      if (!patient) {
+        res.status(401).json({ error: 'Account no longer exists.' });
+        return;
+      }
+
+      if (patient.status === 'DISABLED') {
+        res.status(403).json({
+          error:
+            'Your account has been disabled by the Central Registry (DGHS). Please contact DGHS support.',
+          code: 'ACCOUNT_DISABLED',
+        });
+        return;
+      }
+
+      const context = await buildFullUserContext(patient.id);
+      const tokens = issueTokenPair({
+        patientId: patient.id,
+        uniqueId: patient.uniqueId,
+        email: patient.email,
+        name: patient.name,
+        isCentralRegistry: false,
+        doctorId: context?.doctorProfile?.id,
+      });
+
+      res.json({
+        message: 'Session refreshed.',
+        ...tokens,
+        user: context,
+      });
+    } catch (err: any) {
+      res.status(500).json({
+        error: 'Failed to refresh session',
         details: err?.message,
       });
     }

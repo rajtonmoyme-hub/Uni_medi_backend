@@ -25,7 +25,19 @@ export const env = {
 
   JWT_SECRET:
     process.env.JWT_SECRET || 'unified-medi-super-secret-jwt-key-2026-dghs-compliant',
-  JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN || '24h',
+  JWT_REFRESH_SECRET:
+    process.env.JWT_REFRESH_SECRET ||
+    `${process.env.JWT_SECRET || 'unified-medi-super-secret-jwt-key-2026-dghs-compliant'}-refresh`,
+  ACCESS_TOKEN_EXPIRES_IN:
+    process.env.ACCESS_TOKEN_EXPIRES_IN ||
+    process.env.JWT_EXPIRES_IN ||
+    '15m',
+  REFRESH_TOKEN_EXPIRES_IN:
+    process.env.REFRESH_TOKEN_EXPIRES_IN || '7d',
+  JWT_EXPIRES_IN:
+    process.env.ACCESS_TOKEN_EXPIRES_IN ||
+    process.env.JWT_EXPIRES_IN ||
+    '15m',
 
   CENTRAL_REGISTRY: {
     EMAIL: process.env.CENTRAL_REGISTRY_EMAIL || 'dghs@health.gov.bd',

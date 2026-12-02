@@ -12,6 +12,7 @@ export interface AuthTokenPayload {
   name: string;
   isCentralRegistry: boolean;
   doctorId?: string;
+  tokenType?: 'access' | 'refresh';
 }
 
 declare global {
@@ -64,10 +65,59 @@ export const qrRateLimiter = rateLimit({
   },
 });
 
+export function signAccessToken(payload: AuthTokenPayload): string {
+  const { tokenType: _ignored, ...cleanPayload } = payload;
+  return jwt.sign(
+    { ...cleanPayload, tokenType: 'access' },
+    env.JWT_SECRET,
+    {
+      expiresIn: env.ACCESS_TOKEN_EXPIRES_IN as any,
+    }
+  );
+}
+
+export function signRefreshToken(payload: AuthTokenPayload): string {
+  const { tokenType: _ignored, ...cleanPayload } = payload;
+  return jwt.sign(
+    { ...cleanPayload, tokenType: 'refresh' },
+    env.JWT_REFRESH_SECRET,
+    {
+      expiresIn: env.REFRESH_TOKEN_EXPIRES_IN as any,
+    }
+  );
+}
+
 export function signAuthToken(payload: AuthTokenPayload): string {
-  return jwt.sign(payload, env.JWT_SECRET, {
-    expiresIn: env.JWT_EXPIRES_IN as any,
-  });
+  return signAccessToken(payload);
+}
+
+export function issueTokenPair(payload: AuthTokenPayload): {
+  token: string;
+  accessToken: string;
+  refreshToken: string;
+  accessTokenExpiresIn: string;
+  refreshTokenExpiresIn: string;
+} {
+  const accessToken = signAccessToken(payload);
+  const refreshToken = signRefreshToken(payload);
+  return {
+    token: accessToken,
+    accessToken,
+    refreshToken,
+    accessTokenExpiresIn: env.ACCESS_TOKEN_EXPIRES_IN,
+    refreshTokenExpiresIn: env.REFRESH_TOKEN_EXPIRES_IN,
+  };
+}
+
+export function verifyRefreshToken(refreshToken: string): AuthTokenPayload {
+  const decoded = jwt.verify(
+    refreshToken,
+    env.JWT_REFRESH_SECRET
+  ) as AuthTokenPayload;
+  if (decoded.tokenType !== 'refresh') {
+    throw new Error('Invalid refresh token type');
+  }
+  return decoded;
 }
 
 export async function authenticateToken(
@@ -84,6 +134,14 @@ export async function authenticateToken(
 
     const token = authHeader.split(' ')[1];
     const decoded = jwt.verify(token, env.JWT_SECRET) as AuthTokenPayload;
+
+    if (decoded.tokenType === 'refresh') {
+      res.status(401).json({
+        error: 'Refresh tokens cannot be used to authenticate API requests.',
+        code: 'INVALID_TOKEN_TYPE',
+      });
+      return;
+    }
 
     if (!decoded.isCentralRegistry && decoded.patientId) {
       const patient = await prisma.patientUser.findUnique({

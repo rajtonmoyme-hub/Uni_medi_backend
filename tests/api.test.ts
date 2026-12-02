@@ -4,6 +4,7 @@ import { app } from '../src/app';
 import { ensureLocalPostgres } from '../src/scripts/ensure-postgres';
 import { seedDatabase } from '../prisma/seed';
 import { prisma } from '../src/config/prisma';
+import { env } from '../src/config/env';
 
 describe('Unified Health Platform — Comprehensive End-to-End API & Security Suite', () => {
   let dghsToken = '';
@@ -810,5 +811,49 @@ describe('Unified Health Platform — Comprehensive End-to-End API & Security Su
       .set('Authorization', `Bearer ${dghsToken}`)
       .send({ persona: 'CENTRAL_REGISTRY' });
     expect(markAllDghs.status).toBe(200);
+  });
+
+  it('11. Access & Refresh Token lifetimes are controlled via .env and /api/auth/refresh rotates tokens safely', async () => {
+    const loginRes = await request(app).post('/api/auth/login').send({
+      identifier: 'patient@demo.bd',
+      password: 'Demo@2026',
+    });
+    expect(loginRes.status).toBe(200);
+    expect(loginRes.body.accessToken).toBe(loginRes.body.token);
+    expect(typeof loginRes.body.refreshToken).toBe('string');
+    expect(loginRes.body.accessTokenExpiresIn).toBe(env.ACCESS_TOKEN_EXPIRES_IN);
+    expect(loginRes.body.refreshTokenExpiresIn).toBe(
+      env.REFRESH_TOKEN_EXPIRES_IN
+    );
+
+    // Refresh token must NOT be accepted directly as a Bearer access token
+    const misuseRes = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${loginRes.body.refreshToken}`);
+    expect(misuseRes.status).toBe(401);
+
+    // Valid refresh token exchanges for a fresh access + refresh token pair
+    const refreshRes = await request(app).post('/api/auth/refresh').send({
+      refreshToken: loginRes.body.refreshToken,
+    });
+    expect(refreshRes.status).toBe(200);
+    expect(typeof refreshRes.body.accessToken).toBe('string');
+    expect(typeof refreshRes.body.refreshToken).toBe('string');
+    expect(refreshRes.body.accessTokenExpiresIn).toBe(
+      env.ACCESS_TOKEN_EXPIRES_IN
+    );
+
+    // Newly refreshed access token authenticates protected endpoints
+    const meRes = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${refreshRes.body.accessToken}`);
+    expect(meRes.status).toBe(200);
+    expect(meRes.body.user?.patient?.email).toBe('patient@demo.bd');
+
+    // Invalid refresh token is rejected with 401
+    const badRefreshRes = await request(app).post('/api/auth/refresh').send({
+      refreshToken: 'invalid.refresh.token',
+    });
+    expect(badRefreshRes.status).toBe(401);
   });
 });
