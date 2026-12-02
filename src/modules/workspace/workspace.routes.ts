@@ -908,6 +908,20 @@ workspaceRouter.post(
         return;
       }
 
+      const targetAlreadyOwnsOther = await prisma.workspace.findFirst({
+        where: {
+          ownerPatientId: targetMember.patientUserId,
+          id: { not: workspaceId },
+        },
+        select: { name: true, workspaceCode: true },
+      });
+      if (targetAlreadyOwnsOther) {
+        res.status(409).json({
+          error: `Cannot transfer ownership: ${targetMember.patientUser.name} is already the Primary Owner of '${targetAlreadyOwnsOther.name}' (${targetAlreadyOwnsOther.workspaceCode}).`,
+        });
+        return;
+      }
+
       const [ownerRole, adminRole] = await Promise.all([
         prisma.workspaceRole.findFirst({
           where: { workspaceId, name: 'Owner' },

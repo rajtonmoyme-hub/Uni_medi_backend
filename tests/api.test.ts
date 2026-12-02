@@ -513,7 +513,34 @@ describe('Unified Health Platform — Comprehensive End-to-End API & Security Su
       'STAFF_INVITATION_ACCEPTED'
     );
 
-    // 2. Workspace Owner invites Doctor -> response returns auditLog ('DOCTOR_INVITED')
+    // 2. Verify strict hospital isolation: Evercare Owner ONLY belongs to Evercare (WSP-2026-9001)
+    const ownerMe = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(ownerMe.body.user.workspaces).toHaveLength(1);
+    expect(ownerMe.body.user.workspaces[0].workspaceCode).toBe('WSP-2026-9001');
+
+    // Sign in as Square Clinical's own independent owner (owner.square@demo.bd)
+    const squareOwnerLogin = await request(app).post('/api/auth/login').send({
+      identifier: 'owner.square@demo.bd',
+      password: 'Demo@2026',
+    });
+    expect(squareOwnerLogin.status).toBe(200);
+    expect(squareOwnerLogin.body.user.workspaces).toHaveLength(1);
+    const squareToken = squareOwnerLogin.body.token;
+    const squareWorkspaceId =
+      squareOwnerLogin.body.user.workspaces[0].workspaceId;
+    expect(squareOwnerLogin.body.user.workspaces[0].workspaceCode).toBe(
+      'WSP-2026-9003'
+    );
+
+    // Evercare Owner must be strictly forbidden (403) from accessing Square Clinical
+    const crossHospitalCtx = await request(app)
+      .get(`/api/workspaces/${squareWorkspaceId}/context`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(crossHospitalCtx.status).toBe(403);
+
+    // Square Clinical's own Owner invites Dr. Nusrat -> response returns auditLog ('DOCTOR_INVITED')
     const nusratLogin = await request(app).post('/api/auth/login').send({
       identifier: 'dr.nusrat@demo.bd',
       password: 'Demo@2026',
@@ -521,18 +548,19 @@ describe('Unified Health Platform — Comprehensive End-to-End API & Security Su
     const nusratToken = nusratLogin.body.token;
     const nusratDocCode = nusratLogin.body.user.doctorProfile.doctorIdCode;
 
-    // Invite Dr. Nusrat to Square Clinic (WSP-2026-9003, also owned by evercareOwner)
-    const squareWs = rolesRes.body; // find Square workspace from owner login
-    const ownerMe = await request(app)
-      .get('/api/auth/me')
-      .set('Authorization', `Bearer ${ownerToken}`);
-    const squareWorkspaceId = ownerMe.body.user.workspaces.find(
-      (w: any) => w.workspaceCode === 'WSP-2026-9003'
-    ).workspaceId;
+    const crossHospitalInvite = await request(app)
+      .post(`/api/workspaces/${squareWorkspaceId}/doctors/invite`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        doctorIdentifier: nusratDocCode,
+        consultationFee: 1100,
+        schedule: 'Tue, Thu: 4:00 PM - 7:00 PM',
+      });
+    expect(crossHospitalInvite.status).toBe(403);
 
     const inviteDocRes = await request(app)
       .post(`/api/workspaces/${squareWorkspaceId}/doctors/invite`)
-      .set('Authorization', `Bearer ${ownerToken}`)
+      .set('Authorization', `Bearer ${squareToken}`)
       .send({
         doctorIdentifier: nusratDocCode,
         consultationFee: 1100,
@@ -541,7 +569,7 @@ describe('Unified Health Platform — Comprehensive End-to-End API & Security Su
     expect(inviteDocRes.status).toBe(201);
     expect(inviteDocRes.body.auditLog).toBeDefined();
     expect(inviteDocRes.body.auditLog.action).toBe('DOCTOR_INVITED');
-    void squareWs;
+    void rolesRes;
 
     // Doctor accepts -> response returns auditLog ('DOCTOR_AFFILIATION_ACCEPTED')
     const affId = inviteDocRes.body.affiliation.id;

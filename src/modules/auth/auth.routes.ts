@@ -741,6 +741,16 @@ authRouter.post(
           });
           return;
         }
+        const existingOwnedWorkspace = await prisma.workspace.findFirst({
+          where: { ownerPatientId: ownerPatient.id },
+          select: { id: true, name: true, workspaceCode: true },
+        });
+        if (existingOwnedWorkspace) {
+          res.status(409).json({
+            error: `This account is already the Primary Owner of '${existingOwnedWorkspace.name}' (${existingOwnedWorkspace.workspaceCode}). Each hospital/workspace requires its own dedicated owner account.`,
+          });
+          return;
+        }
       } else {
         if (!ownerName || !normalizedOwnerPhone) {
           res.status(400).json({

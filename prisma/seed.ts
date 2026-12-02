@@ -454,6 +454,61 @@ export async function seedDatabase() {
     },
   });
 
+  // Independent Primary Owners for Separate Healthcare Facilities (Strict Tenant Isolation)
+  const popularOwner = await prisma.patientUser.create({
+    data: {
+      uniqueId: 'PAT-2026-200006',
+      name: 'Mr. Kamrul Islam',
+      email: 'owner.popular@demo.bd',
+      phone: '+8801733000006',
+      passwordHash: defaultPassHash,
+      nationalId: '1974269482006',
+      profileAvatar: createSvgAvatar('KI', '#0b6e3e'),
+      accountType: 'NORMAL',
+      status: 'ACTIVE',
+      isOtpVerified: true,
+      bloodGroup: 'A+',
+      gender: 'Male',
+      address: 'Dhanmondi, Dhaka-1205',
+    },
+  });
+
+  const squareOwner = await prisma.patientUser.create({
+    data: {
+      uniqueId: 'PAT-2026-200007',
+      name: 'Engr. Tapan Chowdhury',
+      email: 'owner.square@demo.bd',
+      phone: '+8801733000007',
+      passwordHash: defaultPassHash,
+      nationalId: '1972269482007',
+      profileAvatar: createSvgAvatar('TC', '#17864e'),
+      accountType: 'NORMAL',
+      status: 'ACTIVE',
+      isOtpVerified: true,
+      bloodGroup: 'O+',
+      gender: 'Male',
+      address: 'Panthapath, Dhaka-1205',
+    },
+  });
+
+  const greenLifeOwner = await prisma.patientUser.create({
+    data: {
+      uniqueId: 'PAT-2026-200008',
+      name: 'Mr. Shafiqur Rahman',
+      email: 'owner.greenlife@demo.bd',
+      phone: '+8801733000008',
+      passwordHash: defaultPassHash,
+      nationalId: '1976269482008',
+      profileAvatar: createSvgAvatar('SR', '#9a7220'),
+      accountType: 'NORMAL',
+      status: 'ACTIVE',
+      isOtpVerified: true,
+      bloodGroup: 'B+',
+      gender: 'Male',
+      address: 'Green Road, Dhanmondi, Dhaka-1205',
+    },
+  });
+
   const evercareHospital = await prisma.workspace.create({
     data: {
       workspaceCode: 'WSP-2026-9001',
@@ -626,7 +681,7 @@ export async function seedDatabase() {
       name: 'Popular Diagnostic & Imaging Center',
       type: 'DIAGNOSTIC_CENTER',
       registrationLicense: 'DGHS-DIAG-2026-002',
-      ownerPatientId: evercareOwner.id,
+      ownerPatientId: popularOwner.id,
       email: 'care@populardiagnostic-demo.bd',
       phone: '+8809613787801',
       address: 'House 16, Road 2, Dhanmondi, Dhaka-1205',
@@ -655,7 +710,7 @@ export async function seedDatabase() {
       const m = await prisma.workspaceMember.create({
         data: {
           workspaceId: popularDiagnostic.id,
-          patientUserId: evercareOwner.id,
+          patientUserId: popularOwner.id,
           isOwner: true,
           isAdmin: true,
           staffTitle: 'Primary Owner',
@@ -677,7 +732,7 @@ export async function seedDatabase() {
       name: 'Square Clinical & Orthopaedic Center',
       type: 'CLINIC',
       registrationLicense: 'DGHS-CLIN-2026-003',
-      ownerPatientId: evercareOwner.id,
+      ownerPatientId: squareOwner.id,
       email: 'info@squareclinic-demo.bd',
       phone: '+8809610010616',
       address: '18/F, Bir Uttam Qazi Nuruzzaman Sarak, Panthapath, Dhaka-1205',
@@ -706,7 +761,7 @@ export async function seedDatabase() {
       const m = await prisma.workspaceMember.create({
         data: {
           workspaceId: squareClinic.id,
-          patientUserId: evercareOwner.id,
+          patientUserId: squareOwner.id,
           isOwner: true,
           isAdmin: true,
           staffTitle: 'Primary Owner',
@@ -728,7 +783,7 @@ export async function seedDatabase() {
       name: 'Green Life Specialized Hospital & Chamber',
       type: 'HOSPITAL',
       registrationLicense: 'DGHS-HOSP-2026-099',
-      ownerPatientId: evercareAdmin.id,
+      ownerPatientId: greenLifeOwner.id,
       email: 'registration@greenlife-demo.bd',
       phone: '+8801755009900',
       address: '32 Green Road, Dhanmondi, Dhaka-1205',
@@ -741,6 +796,35 @@ export async function seedDatabase() {
       dghsNotes: 'Pending DGHS license cross-check.',
     },
   });
+
+  for (const tpl of DEFAULT_WORKSPACE_ROLE_TEMPLATES) {
+    const r = await prisma.workspaceRole.create({
+      data: {
+        workspaceId: pendingGreenLife.id,
+        name: tpl.name,
+        description: tpl.description,
+        isSystemRole: tpl.isSystemRole,
+        permissions: tpl.permissions,
+      },
+    });
+    if (tpl.name === 'Owner') {
+      const m = await prisma.workspaceMember.create({
+        data: {
+          workspaceId: pendingGreenLife.id,
+          patientUserId: greenLifeOwner.id,
+          isOwner: true,
+          isAdmin: true,
+          staffTitle: 'Primary Owner',
+          department: 'Executive',
+          invitationStatus: 'ACCEPTED',
+          joinedAt: new Date(),
+        },
+      });
+      await prisma.workspaceMemberRole.create({
+        data: { memberId: m.id, roleId: r.id },
+      });
+    }
+  }
 
   // =========================================================================
   // 4. DOCTOR <-> WORKSPACE AFFILIATIONS (Multiple Hospitals & Different Fees!)
