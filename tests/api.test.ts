@@ -633,6 +633,8 @@ describe('Unified Health Platform — Comprehensive End-to-End API & Security Su
     expect(invalidSlotApptRes.status).toBe(400);
     expect(invalidSlotApptRes.body.code).toBe('SLOT_NOT_AVAILABLE');
 
+    // Patient requests hospital appointment WITHOUT picking an individual sub-slot;
+    // backend automatically records the doctor's total chamber session window
     const hospApptRes = await request(app)
       .post('/api/patient/appointments')
       .set('Authorization', `Bearer ${patientToken}`)
@@ -640,10 +642,70 @@ describe('Unified Health Platform — Comprehensive End-to-End API & Security Su
         doctorId: drRahmanId,
         workspaceId: evercareWorkspaceId,
         appointmentDate: '2026-11-20',
-        timeSlot: '06:00 PM',
         reason: 'Follow-up Cardiology Review',
       });
     expect(hospApptRes.status).toBe(201);
+    expect(hospApptRes.body.appointment.status).toBe('PENDING');
+    expect(hospApptRes.body.appointment.serialNumber).toBeNull();
+    expect(hospApptRes.body.appointment.timeSlot).toBe(
+      rahmanDirDoc.affiliations[0].sessionWindow
+    );
+
+    // Second patient request on same date (to test duplicate serial prevention)
+    const secondHospApptRes = await request(app)
+      .post('/api/patient/appointments')
+      .set('Authorization', `Bearer ${patientToken}`)
+      .send({
+        doctorId: drRahmanId,
+        workspaceId: evercareWorkspaceId,
+        appointmentDate: '2026-11-20',
+        reason: 'Second consultation slot check',
+      });
+    expect(secondHospApptRes.status).toBe(201);
+
+    // Hospital Front Desk Staff approves first appointment with Serial #4 and Arrival Window 4:00 PM - 5:00 PM
+    const approveApptRes = await request(app)
+      .patch(
+        `/api/workspaces/${evercareWorkspaceId}/appointments/${hospApptRes.body.appointment.id}`
+      )
+      .set('Authorization', `Bearer ${multiStaffToken}`)
+      .send({
+        status: 'APPROVED',
+        serialNumber: 4,
+        timeSlot: '4:00 PM - 5:00 PM',
+        notes: 'Report to Room 302 15 mins early',
+      });
+    expect(approveApptRes.status).toBe(200);
+    expect(approveApptRes.body.appointment.status).toBe('APPROVED');
+    expect(approveApptRes.body.appointment.serialNumber).toBe(4);
+    expect(approveApptRes.body.appointment.timeSlot).toBe('4:00 PM - 5:00 PM');
+
+    // Assigning the same Serial #4 to another patient on the same doctor+date must return 409
+    const dupSerialRes = await request(app)
+      .patch(
+        `/api/workspaces/${evercareWorkspaceId}/appointments/${secondHospApptRes.body.appointment.id}`
+      )
+      .set('Authorization', `Bearer ${multiStaffToken}`)
+      .send({
+        status: 'APPROVED',
+        serialNumber: 4,
+        timeSlot: '4:00 PM - 5:00 PM',
+      });
+    expect(dupSerialRes.status).toBe(409);
+    expect(dupSerialRes.body.code).toBe('SERIAL_ALREADY_ASSIGNED');
+
+    // Verify Patient received notification with Serial #4 and 4:00 PM - 5:00 PM
+    const patNotifsRes = await request(app)
+      .get('/api/notifications?scope=PATIENT')
+      .set('Authorization', `Bearer ${patientToken}`);
+    expect(patNotifsRes.status).toBe(200);
+    const approvedNotif = (patNotifsRes.body.notifications || []).find(
+      (n: any) =>
+        n.type === 'APPOINTMENT_UPDATE' &&
+        String(n.message).includes('4:00 PM - 5:00 PM') &&
+        String(n.message).includes('#4')
+    );
+    expect(approvedNotif).toBeDefined();
 
     const indepApptRes = await request(app)
       .post('/api/patient/appointments')

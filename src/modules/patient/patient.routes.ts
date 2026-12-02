@@ -859,7 +859,9 @@ patientRouter.get(
           area: doc.area,
           defaultConsultationFee: doc.defaultConsultationFee,
           independentSchedule: indepConfig.independentSchedule,
+          independentSessionWindow: indepConfig.independentSessionWindow,
           independentSlots: indepConfig.independentSlots,
+          independentArrivalIntervals: indepConfig.independentArrivalIntervals,
           degrees: vis.showDegrees !== false ? doc.degrees : [],
           achievements: vis.showAchievements !== false ? doc.achievements : [],
           bio: vis.showBio !== false ? doc.bio : null,
@@ -882,8 +884,10 @@ patientRouter.get(
               address: aff.workspace.address,
               consultationFee: aff.consultationFee,
               schedule: parsed.scheduleLabel,
+              sessionWindow: parsed.sessionWindow,
               rawSchedule: aff.schedule,
               availableSlots: parsed.availableSlots,
+              arrivalIntervals: parsed.arrivalIntervals,
               roomNumber: aff.roomNumber,
             };
           }),
@@ -916,10 +920,9 @@ patientRouter.post(
         reason,
       } = req.body;
 
-      if (!doctorId || !appointmentDate || !timeSlot) {
+      if (!doctorId || !appointmentDate) {
         res.status(400).json({
-          error:
-            'doctorId, appointmentDate, and timeSlot are required.',
+          error: 'doctorId and appointmentDate are required.',
         });
         return;
       }
@@ -933,6 +936,9 @@ patientRouter.post(
       let doctorPatientUserId: string | null = null;
       let facilityLabel = 'Independent Personal Chamber';
       let configuredSlots: string[] = [];
+      let chamberSessionWindow = '5:00 PM - 9:00 PM';
+      let chamberScheduleLabel = 'Sat, Mon, Wed: 5:00 PM - 9:00 PM';
+      let chamberArrivalIntervals: string[] = [];
 
       if (isIndependent) {
         const doctor = await prisma.doctorProfile.findFirst({
@@ -956,6 +962,9 @@ patientRouter.post(
           doctor.profileVisibility
         );
         configuredSlots = indepConfig.independentSlots;
+        chamberSessionWindow = indepConfig.independentSessionWindow;
+        chamberScheduleLabel = indepConfig.independentSchedule;
+        chamberArrivalIntervals = indepConfig.independentArrivalIntervals;
         targetWorkspaceId = null;
         targetFee = doctor.defaultConsultationFee || 1000;
         doctorName = doctor.patientUser.name;
@@ -985,6 +994,9 @@ patientRouter.post(
 
         const parsed = parseScheduleAndSlots(affiliation.schedule);
         configuredSlots = parsed.availableSlots;
+        chamberSessionWindow = parsed.sessionWindow;
+        chamberScheduleLabel = parsed.scheduleLabel;
+        chamberArrivalIntervals = parsed.arrivalIntervals;
         targetWorkspaceId = affiliation.workspaceId;
         targetFee = affiliation.consultationFee;
         doctorName = affiliation.doctor.patientUser.name;
@@ -992,17 +1004,29 @@ patientRouter.post(
         facilityLabel = affiliation.workspace.name;
       }
 
-      const requestedSlotClean = String(timeSlot).trim();
-      const matchedSlot = configuredSlots.find(
-        (s) => s.toLowerCase() === requestedSlotClean.toLowerCase()
-      );
-      if (!matchedSlot) {
-        res.status(400).json({
-          error: `Selected time slot "${requestedSlotClean}" is not configured for ${facilityLabel}. Please choose from the configured slots: ${configuredSlots.join(', ')}.`,
-          code: 'SLOT_NOT_AVAILABLE',
-          availableSlots: configuredSlots,
-        });
-        return;
+      const requestedSlotClean = timeSlot ? String(timeSlot).trim() : '';
+      let assignedRequestSlot = chamberSessionWindow;
+
+      if (requestedSlotClean) {
+        const allowedOptions = [
+          chamberSessionWindow,
+          chamberScheduleLabel,
+          ...chamberArrivalIntervals,
+          ...configuredSlots,
+        ];
+        const matchedSlot = allowedOptions.find(
+          (s) => s.toLowerCase() === requestedSlotClean.toLowerCase()
+        );
+        if (!matchedSlot) {
+          res.status(400).json({
+            error: `Selected time "${requestedSlotClean}" is not within the configured chamber session (${chamberSessionWindow}) for ${facilityLabel}.`,
+            code: 'SLOT_NOT_AVAILABLE',
+            sessionWindow: chamberSessionWindow,
+            availableSlots: configuredSlots,
+          });
+          return;
+        }
+        assignedRequestSlot = matchedSlot;
       }
 
       const appointmentCode = `APT-2026-${Math.floor(100000 + Math.random() * 900000)}`;
@@ -1015,7 +1039,7 @@ patientRouter.post(
           doctorId: String(doctorId),
           workspaceId: targetWorkspaceId,
           appointmentDate: String(appointmentDate),
-          timeSlot: matchedSlot,
+          timeSlot: assignedRequestSlot,
           reason: reason || 'General Consultation',
           consultationFee: targetFee,
           status: 'PENDING',
@@ -1035,7 +1059,7 @@ patientRouter.post(
           patientId: resolved.targetPatientId,
           actorPatientId: req.user?.patientId,
           action: 'APPOINTMENT_REQUESTED',
-          description: `Requested appointment (${appointmentCode}) with ${doctorName} at ${facilityLabel}`,
+          description: `Requested appointment (${appointmentCode}) with ${doctorName} at ${facilityLabel} (${assignedRequestSlot})`,
         },
       });
 
@@ -1047,7 +1071,7 @@ patientRouter.post(
             requiredPermission: 'appointments.manage',
             type: 'APPOINTMENT_UPDATE',
             title: 'New Patient Appointment Request',
-            message: `Appointment ${appointmentCode} requested for ${doctorName} on ${appointmentDate} (${timeSlot}). Awaiting Workspace Staff approval.`,
+            message: `Appointment ${appointmentCode} requested for ${doctorName} on ${appointmentDate} (Chamber Session: ${assignedRequestSlot}). Please approve and assign a serial number & arrival time window.`,
             metadata: { appointmentId: appointment.id },
           },
         });
@@ -1059,7 +1083,7 @@ patientRouter.post(
             recipientDoctorId: String(doctorId),
             type: 'APPOINTMENT_UPDATE',
             title: 'New Independent Chamber Appointment Request',
-            message: `Appointment ${appointmentCode} requested for your Independent Chamber on ${appointmentDate} (${timeSlot}).`,
+            message: `Appointment ${appointmentCode} requested for your Independent Chamber on ${appointmentDate} (Session: ${assignedRequestSlot}).`,
             metadata: { appointmentId: appointment.id },
           },
         });
@@ -1067,8 +1091,8 @@ patientRouter.post(
 
       res.status(201).json({
         message: targetWorkspaceId
-          ? 'Appointment request submitted! Workspace Front Desk staff will confirm your slot.'
-          : 'Independent Chamber appointment request submitted successfully!',
+          ? `Appointment request submitted for ${assignedRequestSlot}! Hospital Front Desk staff will confirm your serial number and exact arrival time.`
+          : `Independent Chamber appointment request submitted for ${assignedRequestSlot}!`,
         appointment,
       });
     } catch (err: any) {

@@ -1478,36 +1478,63 @@ workspaceRouter.get(
       if (doctorId && String(doctorId) !== 'ALL')
         where.doctorId = String(doctorId);
 
-      const appointments = await prisma.appointment.findMany({
-        where,
-        orderBy: { createdAt: 'desc' },
-        include: {
-          patient: {
-            select: {
-              id: true,
-              uniqueId: true,
-              name: true,
-              email: true,
-              phone: true,
-              bloodGroup: true,
-              gender: true,
-              accountType: true,
+      const [appointments, affiliations] = await Promise.all([
+        prisma.appointment.findMany({
+          where,
+          orderBy: { createdAt: 'desc' },
+          include: {
+            patient: {
+              select: {
+                id: true,
+                uniqueId: true,
+                name: true,
+                email: true,
+                phone: true,
+                bloodGroup: true,
+                gender: true,
+                accountType: true,
+              },
+            },
+            doctor: {
+              include: {
+                patientUser: { select: { name: true, phone: true } },
+              },
+            },
+            managedByMember: {
+              include: {
+                patientUser: { select: { name: true } },
+              },
             },
           },
-          doctor: {
-            include: {
-              patientUser: { select: { name: true, phone: true } },
-            },
+        }),
+        prisma.doctorWorkspaceAffiliation.findMany({
+          where: { workspaceId },
+          select: {
+            doctorId: true,
+            schedule: true,
+            roomNumber: true,
+            consultationFee: true,
           },
-          managedByMember: {
-            include: {
-              patientUser: { select: { name: true } },
-            },
-          },
-        },
+        }),
+      ]);
+
+      const affByDoctorId = new Map(
+        affiliations.map((a) => [a.doctorId, a])
+      );
+
+      const enrichedAppointments = appointments.map((apt) => {
+        const aff = affByDoctorId.get(apt.doctorId);
+        const parsed = parseScheduleAndSlots(aff?.schedule);
+        return {
+          ...apt,
+          chamberScheduleLabel: parsed.scheduleLabel,
+          chamberSessionWindow: parsed.sessionWindow,
+          chamberArrivalIntervals: parsed.arrivalIntervals,
+          chamberRoomNumber: aff?.roomNumber || null,
+        };
       });
 
-      res.json({ appointments });
+      res.json({ appointments: enrichedAppointments });
     } catch (err: any) {
       res.status(500).json({ error: 'Failed to load workspace appointments' });
     }
@@ -1541,16 +1568,88 @@ workspaceRouter.patch(
         return;
       }
 
+      const nextStatus = status || apt.status;
+      const nextDate =
+        appointmentDate !== undefined
+          ? String(appointmentDate).trim()
+          : apt.appointmentDate;
+      const nextTimeSlot =
+        timeSlot !== undefined ? String(timeSlot).trim() : apt.timeSlot;
+
+      let resolvedSerialNumber: number | undefined = undefined;
+      if (
+        serialNumber !== undefined &&
+        serialNumber !== null &&
+        String(serialNumber).trim() !== ''
+      ) {
+        const parsedSerial = Number(serialNumber);
+        if (!Number.isInteger(parsedSerial) || parsedSerial < 1) {
+          res.status(400).json({
+            error: 'Serial number must be a positive whole number (e.g. 1, 2, 3...).',
+          });
+          return;
+        }
+        resolvedSerialNumber = parsedSerial;
+      }
+
+      if (nextStatus === 'APPROVED' || nextStatus === 'RESCHEDULED') {
+        if (!nextTimeSlot) {
+          res.status(400).json({
+            error:
+              'Please assign a patient arrival time window (e.g. 4:00 PM - 5:00 PM) before approving.',
+          });
+          return;
+        }
+
+        // Check existing active appointments for the same doctor + hospital + date
+        const sameDayActive = await prisma.appointment.findMany({
+          where: {
+            workspaceId,
+            doctorId: apt.doctorId,
+            appointmentDate: nextDate,
+            id: { not: apt.id },
+            status: { in: ['APPROVED', 'RESCHEDULED', 'COMPLETED'] },
+            serialNumber: { not: null },
+          },
+          select: { id: true, serialNumber: true },
+        });
+
+        if (resolvedSerialNumber === undefined) {
+          if (apt.serialNumber && apt.appointmentDate === nextDate) {
+            resolvedSerialNumber = apt.serialNumber;
+          } else {
+            const maxSerial = sameDayActive.reduce(
+              (max, item) => Math.max(max, item.serialNumber || 0),
+              0
+            );
+            resolvedSerialNumber = maxSerial + 1;
+          }
+        } else {
+          const duplicate = sameDayActive.find(
+            (item) => item.serialNumber === resolvedSerialNumber
+          );
+          if (duplicate) {
+            res.status(409).json({
+              error: `Serial #${resolvedSerialNumber} is already assigned to another patient for ${apt.doctor.patientUser.name} on ${nextDate}. Please choose a different serial number.`,
+              code: 'SERIAL_ALREADY_ASSIGNED',
+            });
+            return;
+          }
+        }
+      }
+
       const updated = await prisma.appointment.update({
         where: { id: apt.id },
         data: {
           ...(status ? { status } : {}),
-          ...(timeSlot !== undefined ? { timeSlot } : {}),
-          ...(appointmentDate !== undefined ? { appointmentDate } : {}),
-          ...(serialNumber !== undefined
-            ? { serialNumber: Number(serialNumber) }
+          ...(timeSlot !== undefined ? { timeSlot: nextTimeSlot } : {}),
+          ...(appointmentDate !== undefined
+            ? { appointmentDate: nextDate }
             : {}),
-          ...(notes !== undefined ? { notes } : {}),
+          ...(resolvedSerialNumber !== undefined
+            ? { serialNumber: resolvedSerialNumber }
+            : {}),
+          ...(notes !== undefined ? { notes: String(notes).trim() || null } : {}),
           managedByMemberId: memberId,
         },
         include: {
@@ -1569,21 +1668,39 @@ workspaceRouter.patch(
         category: 'APPOINTMENTS',
         targetType: 'APPOINTMENT',
         targetId: updated.id,
-        description: `Updated appointment ${apt.appointmentCode} for patient ${apt.patient.name} (${apt.patient.uniqueId}) with ${apt.doctor.patientUser.name} to status ${updated.status}`,
+        description: `Updated appointment ${apt.appointmentCode} for patient ${apt.patient.name} (${apt.patient.uniqueId}) with ${apt.doctor.patientUser.name} to ${updated.status}${updated.serialNumber ? ` (Serial #${updated.serialNumber}, Arrival: ${updated.timeSlot})` : ''}`,
       });
+
+      const isApprovedLike =
+        updated.status === 'APPROVED' || updated.status === 'RESCHEDULED';
+      const notifTitle =
+        isApprovedLike && updated.serialNumber
+          ? `Appointment ${updated.status === 'APPROVED' ? 'Approved' : 'Rescheduled'} — Serial #${updated.serialNumber} (${apt.workspace?.name || 'Facility'})`
+          : `Appointment ${updated.status} — ${apt.workspace?.name || 'Facility'}`;
+
+      const notifMessage = isApprovedLike
+        ? `Your appointment (${apt.appointmentCode}) with ${apt.doctor.patientUser.name} at ${apt.workspace?.name || 'the hospital'} on ${updated.appointmentDate} is ${updated.status}. Assigned Arrival Time: ${updated.timeSlot} · Serial Number: #${updated.serialNumber}.${updated.notes ? ` Note: ${updated.notes}` : ''}`
+        : `Your appointment (${apt.appointmentCode}) with ${apt.doctor.patientUser.name} on ${updated.appointmentDate} (${updated.timeSlot}) is now ${updated.status}.${updated.notes ? ` Note: ${updated.notes}` : ''}`;
 
       await prisma.notification.create({
         data: {
           recipientPatientId: apt.patientId,
           type: 'APPOINTMENT_UPDATE',
-          title: `Appointment ${updated.status} — ${apt.workspace?.name || 'Facility'}`,
-          message: `Your appointment (${apt.appointmentCode}) with ${apt.doctor.patientUser.name} on ${updated.appointmentDate} (${updated.timeSlot}) is now ${updated.status}.${updated.serialNumber ? ` Serial #${updated.serialNumber}.` : ''}`,
-          metadata: { appointmentId: updated.id },
+          title: notifTitle,
+          message: notifMessage,
+          metadata: {
+            appointmentId: updated.id,
+            serialNumber: updated.serialNumber,
+            assignedTimeSlot: updated.timeSlot,
+            appointmentDate: updated.appointmentDate,
+          },
         },
       });
 
       res.json({
-        message: `Appointment ${apt.appointmentCode} updated to ${updated.status}.`,
+        message: isApprovedLike
+          ? `Appointment ${apt.appointmentCode} confirmed — Serial #${updated.serialNumber} (${updated.timeSlot}). Patient notified.`
+          : `Appointment ${apt.appointmentCode} updated to ${updated.status}.`,
         appointment: updated,
         auditLog,
       });
