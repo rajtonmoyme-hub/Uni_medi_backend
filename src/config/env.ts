@@ -40,8 +40,8 @@ export const env = {
     '15m',
 
   CENTRAL_REGISTRY: {
-    EMAIL: process.env.CENTRAL_REGISTRY_EMAIL || 'dghs@health.gov.bd',
-    PASSWORD: process.env.CENTRAL_REGISTRY_PASSWORD || 'DGHS@Admin2026!',
+    EMAIL: process.env.CENTRAL_REGISTRY_EMAIL || 'dghs@gmail.com',
+    PASSWORD: process.env.CENTRAL_REGISTRY_PASSWORD || '12345678',
     NAME:
       process.env.CENTRAL_REGISTRY_NAME ||
       'Directorate General of Health Services (DGHS)',

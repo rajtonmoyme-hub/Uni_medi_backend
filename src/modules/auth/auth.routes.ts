@@ -1202,13 +1202,19 @@ authRouter.post(
 
       const cleanId = String(identifier).trim();
 
-      // Check Central Registry (.env configured credentials)
-      if (
+      // Check Central Registry (.env configured credentials, plus legacy demo alias in DEMO_MODE)
+      const isPrimaryCentralRegistry =
         (cleanId.toLowerCase() === env.CENTRAL_REGISTRY.EMAIL.toLowerCase() ||
           cleanId === env.CENTRAL_REGISTRY.CODE ||
           cleanId === env.CENTRAL_REGISTRY.PHONE) &&
-        String(password) === env.CENTRAL_REGISTRY.PASSWORD
-      ) {
+        String(password) === env.CENTRAL_REGISTRY.PASSWORD;
+
+      const isLegacyDemoCentralRegistry =
+        env.DEMO_MODE &&
+        cleanId.toLowerCase() === 'dghs@health.gov.bd' &&
+        String(password) === 'DGHS@Admin2026!';
+
+      if (isPrimaryCentralRegistry || isLegacyDemoCentralRegistry) {
         const tokens = issueTokenPair({
           email: env.CENTRAL_REGISTRY.EMAIL,
           name: env.CENTRAL_REGISTRY.NAME,
@@ -1435,7 +1441,8 @@ authRouter.post(
       if (
         cleanId.toLowerCase() === env.CENTRAL_REGISTRY.EMAIL.toLowerCase() ||
         cleanId === env.CENTRAL_REGISTRY.CODE ||
-        cleanId === env.CENTRAL_REGISTRY.PHONE
+        cleanId === env.CENTRAL_REGISTRY.PHONE ||
+        (env.DEMO_MODE && cleanId.toLowerCase() === 'dghs@health.gov.bd')
       ) {
         res.status(400).json({
           error:

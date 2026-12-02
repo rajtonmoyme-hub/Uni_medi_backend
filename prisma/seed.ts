@@ -1496,6 +1496,10 @@ export async function seedDatabase() {
     ],
   });
 
+  await import('../src/scripts/seed-dummy-logins').then(({ seedDummyLogins }) =>
+    seedDummyLogins(prisma)
+  );
+
   console.log('[Seed] Demo database seeded successfully!');
 }
 
