@@ -29,12 +29,17 @@ async function resolveTargetPatientId(
     return { targetPatientId: selfId, isProxy: false };
   }
 
-  // Verify Maintainer has an ACTIVE FamilyRelationship with this dependent
+  // Verify Maintainer has an ACTIVE FamilyRelationship with this dependent and is a Standard account
   const relation = await prisma.familyRelationship.findUnique({
     where: {
       maintainerId_dependentId: {
         maintainerId: selfId,
         dependentId: String(requestedId),
+      },
+    },
+    include: {
+      maintainer: {
+        select: { accountType: true },
       },
     },
   });
@@ -45,6 +50,18 @@ async function resolveTargetPatientId(
       isProxy: true,
       error:
         'Forbidden: You do not have active Family Maintainer proxy access for this account.',
+    };
+  }
+
+  if (
+    relation.maintainer.accountType === 'CHILD' ||
+    relation.maintainer.accountType === 'OLD'
+  ) {
+    return {
+      targetPatientId: '',
+      isProxy: true,
+      error:
+        'Forbidden: Child and Senior accounts cannot act as Family Maintainers.',
     };
   }
 
@@ -1519,6 +1536,33 @@ patientRouter.post(
         return;
       }
 
+      const selfUser = await prisma.patientUser.findUnique({
+        where: { id: selfId },
+        select: {
+          id: true,
+          uniqueId: true,
+          name: true,
+          accountType: true,
+        },
+      });
+
+      if (!selfUser) {
+        res.status(404).json({ error: 'Patient account not found.' });
+        return;
+      }
+
+      if (
+        direction !== 'AS_DEPENDENT' &&
+        (selfUser.accountType === 'CHILD' || selfUser.accountType === 'OLD')
+      ) {
+        const selfRole = selfUser.accountType === 'CHILD' ? 'Child' : 'Senior';
+        res.status(403).json({
+          error: `${selfRole} accounts cannot become Family Maintainers for other accounts. Only Standard adult Patient accounts can manage dependents.`,
+          code: 'MAINTAINER_NOT_ELIGIBLE',
+        });
+        return;
+      }
+
       const cleanId = String(targetIdentifier).trim();
       const targetUser = await prisma.patientUser.findFirst({
         where: {
@@ -1550,11 +1594,25 @@ patientRouter.post(
         return;
       }
 
-      if (direction === 'AS_DEPENDENT' && targetUser.accountType === 'CHILD') {
-        res.status(400).json({
-          error: `A Child account (${targetUser.uniqueId}) cannot be assigned as a Family Maintainer.`,
-        });
-        return;
+      if (direction === 'AS_DEPENDENT') {
+        if (!targetUser.isOtpVerified) {
+          res.status(400).json({
+            error: `Maintainer account (${targetUser.uniqueId}) has not completed email verification yet.`,
+          });
+          return;
+        }
+        if (
+          targetUser.accountType === 'CHILD' ||
+          targetUser.accountType === 'OLD'
+        ) {
+          const targetRole =
+            targetUser.accountType === 'CHILD' ? 'Child' : 'Senior';
+          res.status(400).json({
+            error: `${targetUser.name} (${targetUser.uniqueId}) is a ${targetRole} account and cannot be assigned as a Family Maintainer. Only Standard adult Patient accounts can be maintainers.`,
+            code: 'MAINTAINER_NOT_ELIGIBLE',
+          });
+          return;
+        }
       }
 
       const maintainerId =
@@ -1568,8 +1626,20 @@ patientRouter.post(
         ? relationshipType
         : 'CHILD';
 
-      // Ensure dependent accountType reflects CHILD or OLD
+      // Ensure dependent accountType reflects CHILD or OLD (without converting an active Maintainer)
       if (direction === 'AS_MAINTAINER' && targetUser.accountType === 'NORMAL') {
+        const existingManagedCount = await prisma.familyRelationship.count({
+          where: {
+            maintainerId: targetUser.id,
+            status: { in: ['ACTIVE', 'PENDING'] },
+          },
+        });
+        if (existingManagedCount > 0) {
+          res.status(400).json({
+            error: `${targetUser.name} (${targetUser.uniqueId}) is currently a Family Maintainer for other accounts and cannot be converted into a Child or Senior dependent.`,
+          });
+          return;
+        }
         await prisma.patientUser.update({
           where: { id: targetUser.id },
           data: { accountType: validRelType as any },
@@ -1651,10 +1721,28 @@ patientRouter.patch(
 
       const rel = await prisma.familyRelationship.findUnique({
         where: { id: String(req.params.id) },
+        include: {
+          maintainer: {
+            select: { id: true, uniqueId: true, name: true, accountType: true },
+          },
+        },
       });
 
       if (!rel || (rel.maintainerId !== selfId && rel.dependentId !== selfId)) {
         res.status(404).json({ error: 'Family relationship not found' });
+        return;
+      }
+
+      if (
+        status === 'ACTIVE' &&
+        (rel.maintainer.accountType === 'CHILD' ||
+          rel.maintainer.accountType === 'OLD')
+      ) {
+        res.status(400).json({
+          error:
+            'Child and Senior accounts cannot be active Family Maintainers. Only Standard adult Patient accounts can manage dependents.',
+          code: 'MAINTAINER_NOT_ELIGIBLE',
+        });
         return;
       }
 

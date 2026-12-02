@@ -226,7 +226,7 @@ export function generatePostmanFiles() {
               '});',
             ],
             description:
-              'Verifies that a proposed Family Maintainer exists in the Patient Registry, is active, OTP-verified, adult (non-CHILD), and has an email for OTP delivery.',
+              'Verifies that a proposed Family Maintainer exists in the Patient Registry, is active, OTP-verified, a Standard adult account (neither CHILD nor OLD/Senior), and has an email for OTP delivery.',
           }),
           buildItem({
             name: 'Register Child Patient (No Email/Phone Required — Maintainer OTP)',

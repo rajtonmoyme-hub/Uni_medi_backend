@@ -61,6 +61,8 @@ async function findAndValidateMaintainer(identifier: string): Promise<{
   };
   error?: string;
   statusCode?: number;
+  code?: string;
+  accountType?: string;
 }> {
   const cleanId = String(identifier || '').trim();
   if (!cleanId) {
@@ -95,6 +97,7 @@ async function findAndValidateMaintainer(identifier: string): Promise<{
     return {
       error: `No registered Patient account found matching "${cleanId}". A Child or Senior Maintainer must already exist in the Patient Registry.`,
       statusCode: 404,
+      code: 'MAINTAINER_NOT_FOUND',
     };
   }
 
@@ -102,6 +105,7 @@ async function findAndValidateMaintainer(identifier: string): Promise<{
     return {
       error: `Maintainer account (${maintainer.uniqueId}) is currently disabled and cannot manage dependent accounts.`,
       statusCode: 400,
+      code: 'MAINTAINER_DISABLED',
     };
   }
 
@@ -109,13 +113,17 @@ async function findAndValidateMaintainer(identifier: string): Promise<{
     return {
       error: `Maintainer account (${maintainer.uniqueId}) has not completed email verification yet.`,
       statusCode: 400,
+      code: 'MAINTAINER_UNVERIFIED',
     };
   }
 
-  if (maintainer.accountType === 'CHILD') {
+  if (maintainer.accountType === 'CHILD' || maintainer.accountType === 'OLD') {
+    const roleLabel = maintainer.accountType === 'CHILD' ? 'Child' : 'Senior';
     return {
-      error: `A Child account (${maintainer.uniqueId}) cannot be assigned as a Family Maintainer. Please assign an adult Standard Patient account.`,
+      error: `${maintainer.name} (${maintainer.uniqueId}) is a ${roleLabel} account and cannot be assigned as a Family Maintainer. Only Standard adult Patient accounts can be maintainers.`,
       statusCode: 400,
+      code: 'MAINTAINER_NOT_ELIGIBLE',
+      accountType: maintainer.accountType,
     };
   }
 
@@ -123,6 +131,7 @@ async function findAndValidateMaintainer(identifier: string): Promise<{
     return {
       error: `Maintainer account (${maintainer.uniqueId}) does not have a registered email address to receive verification codes.`,
       statusCode: 400,
+      code: 'MAINTAINER_NO_EMAIL',
     };
   }
 
@@ -323,6 +332,8 @@ authRouter.post(
         res.status(result.statusCode || 400).json({
           valid: false,
           error: result.error || 'Invalid maintainer account.',
+          ...(result.code ? { code: result.code } : {}),
+          ...(result.accountType ? { accountType: result.accountType } : {}),
         });
         return;
       }
@@ -425,7 +436,11 @@ authRouter.post(
           const check = await findAndValidateMaintainer(cleanMaintainerId);
           if (check.error || !check.maintainer) {
             res.status(check.statusCode || 400).json({
-              error: check.error || 'Maintainer account not found in the Patient Registry.',
+              error:
+                check.error ||
+                'Maintainer account not found in the Patient Registry.',
+              ...(check.code ? { code: check.code } : {}),
+              ...(check.accountType ? { accountType: check.accountType } : {}),
             });
             return;
           }

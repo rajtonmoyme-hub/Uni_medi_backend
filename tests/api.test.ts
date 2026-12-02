@@ -991,11 +991,61 @@ describe('Unified Health Platform — Comprehensive End-to-End API & Security Su
     const childToken = verifyChild.body.token;
     expect(childToken).toBeDefined();
 
-    // 5. Child account cannot be assigned as another child's maintainer
+    // 5. Child AND Senior accounts cannot be assigned as a Family Maintainer (neither in validation nor registration)
     const childAsMaintainer = await request(app)
       .post('/api/auth/patient/validate-maintainer')
       .send({ identifier: childReg.body.uniqueId });
     expect(childAsMaintainer.status).toBe(400);
+    expect(childAsMaintainer.body.code).toBe('MAINTAINER_NOT_ELIGIBLE');
+
+    const seniorAsMaintainer = await request(app)
+      .post('/api/auth/patient/validate-maintainer')
+      .send({ identifier: 'senior@demo.bd' });
+    expect(seniorAsMaintainer.status).toBe(400);
+    expect(seniorAsMaintainer.body.code).toBe('MAINTAINER_NOT_ELIGIBLE');
+
+    const regWithSeniorMaint = await request(app)
+      .post('/api/auth/patient/register')
+      .send({
+        name: 'Blocked Senior Maint Child',
+        password: 'ChildPass@2026',
+        accountType: 'CHILD',
+        maintainerIdentifier: 'senior@demo.bd',
+      });
+    expect(regWithSeniorMaint.status).toBe(400);
+    expect(regWithSeniorMaint.body.code).toBe('MAINTAINER_NOT_ELIGIBLE');
+    const blockedSeniorMaintRow = await prisma.patientUser.findFirst({
+      where: { name: 'Blocked Senior Maint Child' },
+    });
+    expect(blockedSeniorMaintRow).toBeNull();
+
+    // 5b. Child and Senior accounts cannot invite anyone as AS_MAINTAINER
+    const childTryMaintain = await request(app)
+      .post('/api/patient/family/invite')
+      .set('Authorization', `Bearer ${childToken}`)
+      .send({
+        targetIdentifier: 'senior@demo.bd',
+        direction: 'AS_MAINTAINER',
+        relationshipType: 'OLD',
+      });
+    expect(childTryMaintain.status).toBe(403);
+    expect(childTryMaintain.body.code).toBe('MAINTAINER_NOT_ELIGIBLE');
+
+    const seniorLogin = await request(app).post('/api/auth/login').send({
+      identifier: 'senior@demo.bd',
+      password: 'Demo@2026',
+    });
+    expect(seniorLogin.status).toBe(200);
+    const seniorTryMaintain = await request(app)
+      .post('/api/patient/family/invite')
+      .set('Authorization', `Bearer ${seniorLogin.body.token}`)
+      .send({
+        targetIdentifier: childReg.body.uniqueId,
+        direction: 'AS_MAINTAINER',
+        relationshipType: 'CHILD',
+      });
+    expect(seniorTryMaintain.status).toBe(403);
+    expect(seniorTryMaintain.body.code).toBe('MAINTAINER_NOT_ELIGIBLE');
 
     // 6. Change Password rejects wrong currentPassword (401 + INVALID_CURRENT_PASSWORD)
     const wrongCurrent = await request(app)
