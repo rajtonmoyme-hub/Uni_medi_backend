@@ -73,7 +73,7 @@ async function bootstrap() {
       `\n==================================================================`
     );
     console.log(
-      ` Unified Health Platform API running on http://localhost:${env.PORT}`
+      ` Centralized Health Platform API running on http://localhost:${env.PORT}`
     );
     console.log(
       ` Central Registry (DGHS): ${env.CENTRAL_REGISTRY.EMAIL} (via .env)`

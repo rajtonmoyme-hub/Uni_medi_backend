@@ -663,7 +663,7 @@ authRouter.post(
       const context = await buildFullUserContext(patient.id);
 
       res.json({
-        message: 'OTP verified successfully. Welcome to the Unified Health Platform!',
+        message: 'OTP verified successfully. Welcome to the Centralized Health Platform!',
         ...tokens,
         user: context,
       });

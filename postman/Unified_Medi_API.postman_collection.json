@@ -1,8 +1,8 @@
 {
   "info": {
     "_postman_id": "5fce615c-ab97-4f38-8048-2a1d54fd51ac",
-    "name": "Unified Health Platform — Complete API Suite",
-    "description": "Comprehensive API Collection for the Unified Health Platform (Central Registry DGHS, Patient Vault & 2h QR Sharing, Doctor QR Stack & Immutable Prescriptions, Hospital Dynamic 24-Permission RBAC, Family Maintainer Proxy, and Notifications).",
+    "name": "Centralized Health Platform — Complete API Suite",
+    "description": "Comprehensive API Collection for the Centralized Health Platform (Central Registry DGHS, Patient Vault & 2h QR Sharing, Doctor QR Stack & Immutable Prescriptions, Hospital Dynamic 24-Permission RBAC, Family Maintainer Proxy, and Notifications).",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "item": [

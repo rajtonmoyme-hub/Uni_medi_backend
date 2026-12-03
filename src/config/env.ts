@@ -54,6 +54,6 @@ export const env = {
     PORT: parseInt(process.env.SMTP_PORT || '587', 10),
     USER: process.env.SMTP_USER || '',
     PASS: process.env.SMTP_PASS || '',
-    FROM: process.env.MAIL_FROM || 'Unified Health Platform <noreply@example.com>',
+    FROM: process.env.MAIL_FROM || 'Centralized Health Platform <noreply@example.com>',
   },
 };

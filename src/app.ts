@@ -44,7 +44,7 @@ app.get('/api/health', async (_req: Request, res: Response): Promise<void> => {
     await prisma.$queryRaw`SELECT 1`;
     res.json({
       status: 'OK',
-      service: 'Unified Health Platform API',
+      service: 'Centralized Health Platform API',
       database: 'CONNECTED',
       timestamp: new Date().toISOString(),
     });

@@ -1,7 +1,7 @@
 {
   "name": "unified-medi-backend",
   "version": "1.0.0",
-  "description": "Unified Health Platform — Backend API (PostgreSQL + Prisma + Express + JWT + RBAC)",
+  "description": "Centralized Health Platform — Backend API (PostgreSQL + Prisma + Express + JWT + RBAC)",
   "main": "dist/server.js",
   "scripts": {
     "db:ensure": "tsx src/scripts/ensure-postgres.ts",

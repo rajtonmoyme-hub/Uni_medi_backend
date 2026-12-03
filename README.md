@@ -1,6 +1,6 @@
-# Unified Health Platform — Backend API
+# Centralized Health Platform — Backend API
 
-Standalone Express + TypeScript + Prisma + PostgreSQL REST API for the Unified Health Platform (National DGHS Central Registry, Patient Medical Vault & Family Proxy, BMDC Doctor Portal, and Multi-Role Hospital/Diagnostic Workspace Governance).
+Standalone Express + TypeScript + Prisma + PostgreSQL REST API for the Centralized Health Platform (National DGHS Central Registry, Patient Medical Vault & Family Proxy, BMDC Doctor Portal, and Multi-Role Hospital/Diagnostic Workspace Governance).
 
 ## Tech Stack
 - **Runtime**: Node.js + TypeScript + Express

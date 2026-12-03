@@ -6,7 +6,7 @@ import { seedDatabase } from '../prisma/seed';
 import { prisma } from '../src/config/prisma';
 import { env } from '../src/config/env';
 
-describe('Unified Health Platform — Comprehensive End-to-End API & Security Suite', () => {
+describe('Centralized Health Platform — Comprehensive End-to-End API & Security Suite', () => {
   let dghsToken = '';
   let patientToken = '';
   let doctorToken = '';

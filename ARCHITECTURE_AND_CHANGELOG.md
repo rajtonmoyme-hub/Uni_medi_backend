@@ -1,4 +1,4 @@
-# Unified Health Platform — Backend Architecture & Change Log
+# Centralized Health Platform — Backend Architecture & Change Log
 
 ## 1. Domain & Security Architecture
 

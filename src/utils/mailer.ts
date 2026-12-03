@@ -25,7 +25,7 @@ export async function sendOtpEmail(
   const htmlBody = `
     <div style="font-family: Inter, system-ui, sans-serif; max-width: 560px; margin: 0 auto; border: 1px solid #e3eae5; border-radius: 8px; overflow: hidden; background: #ffffff;">
       <div style="background: #005830; color: #ffffff; padding: 20px 24px;">
-        <h2 style="margin: 0; font-size: 18px; letter-spacing: 0.02em;">Unified Health Platform — Account Verification</h2>
+        <h2 style="margin: 0; font-size: 18px; letter-spacing: 0.02em;">Centralized Health Platform — Account Verification</h2>
         <p style="margin: 4px 0 0; font-size: 12px; opacity: 0.85;">National Integrated Health Registry</p>
       </div>
       <div style="padding: 24px; color: #101613;">
@@ -50,7 +50,7 @@ export async function sendOtpEmail(
     await transporter.sendMail({
       from: env.SMTP.FROM,
       to: recipientEmail,
-      subject: `[Unified Health Platform] Your Verification OTP: ${otpCode}`,
+      subject: `[Centralized Health Platform] Your Verification OTP: ${otpCode}`,
       html: htmlBody,
     });
     return {
@@ -74,7 +74,7 @@ export async function sendPasswordResetEmail(
   const htmlBody = `
     <div style="font-family: Inter, system-ui, sans-serif; max-width: 560px; margin: 0 auto; border: 1px solid #e3eae5; border-radius: 8px; overflow: hidden; background: #ffffff;">
       <div style="background: #005830; color: #ffffff; padding: 20px 24px;">
-        <h2 style="margin: 0; font-size: 18px; letter-spacing: 0.02em;">Unified Health Platform — Password Reset</h2>
+        <h2 style="margin: 0; font-size: 18px; letter-spacing: 0.02em;">Centralized Health Platform — Password Reset</h2>
         <p style="margin: 4px 0 0; font-size: 12px; opacity: 0.85;">National Integrated Health Registry</p>
       </div>
       <div style="padding: 24px; color: #101613;">
@@ -98,7 +98,7 @@ export async function sendPasswordResetEmail(
     await transporter.sendMail({
       from: env.SMTP.FROM,
       to: recipientEmail,
-      subject: `[Unified Health Platform] Password Reset Code: ${resetCode}`,
+      subject: `[Centralized Health Platform] Password Reset Code: ${resetCode}`,
       html: htmlBody,
     });
     return {

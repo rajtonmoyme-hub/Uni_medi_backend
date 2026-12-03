@@ -1,4 +1,4 @@
-# Unified Health Platform — Dummy Login Credentials
+# Centralized Health Platform — Dummy Login Credentials
 
 > **Universal Password for ALL accounts below:** `12345678`
 
